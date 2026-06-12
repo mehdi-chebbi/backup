@@ -1,0 +1,209 @@
+package tray
+
+import (
+        "fmt"
+        "sync"
+        "time"
+
+        "backup-agent/internal/logger"
+
+        "github.com/getlantern/systray"
+)
+
+// Status represents the agent's current tray display status.
+type Status int
+
+const (
+        StatusIdle      Status = iota // 🟢 Green — backup up to date
+        StatusBackingUp               // 🟡 Yellow — backup in progress
+        StatusError                   // 🔴 Red — backup failed / error
+        StatusOffline                 // ⚪ Gray — not on network / waiting for approval
+)
+
+// TrayInfo holds dynamic info shown in the tray tooltip.
+type TrayInfo struct {
+        Status     Status
+        LastBackup string // e.g. "2:34 PM"
+        NextBackup string // e.g. "6:00 PM"
+        Progress   string // e.g. "14 of 23 files"
+        ErrorMsg   string // e.g. "Network unavailable"
+}
+
+// Tray manages the system tray icon and tooltip.
+type Tray struct {
+        mu   sync.Mutex
+        info TrayInfo
+}
+
+var defaultTray *Tray
+
+// NewTray creates a new tray manager.
+func NewTray() *Tray {
+        t := &Tray{
+                info: TrayInfo{
+                        Status: StatusOffline,
+                },
+        }
+        defaultTray = t
+        return t
+}
+
+// Update updates the tray display with new info.
+func (t *Tray) Update(info TrayInfo) {
+        t.mu.Lock()
+        defer t.mu.Unlock()
+        t.info = info
+        t.refresh()
+}
+
+// SetStatus updates just the status icon.
+func (t *Tray) SetStatus(status Status) {
+        t.mu.Lock()
+        defer t.mu.Unlock()
+        t.info.Status = status
+        t.refresh()
+}
+
+// SetProgress updates the backup progress text.
+func (t *Tray) SetProgress(current, total int) {
+        t.mu.Lock()
+        defer t.mu.Unlock()
+        t.info.Progress = fmt.Sprintf("%d of %d files", current, total)
+        t.info.Status = StatusBackingUp
+        t.refresh()
+}
+
+// SetError updates the tray to show an error state.
+func (t *Tray) SetError(msg string) {
+        t.mu.Lock()
+        defer t.mu.Unlock()
+        t.info.Status = StatusError
+        t.info.ErrorMsg = msg
+        t.refresh()
+}
+
+// SetLastBackup updates the last backup time display.
+func (tr *Tray) SetLastBackup(backupTime time.Time) {
+        tr.mu.Lock()
+        defer tr.mu.Unlock()
+        tr.info.LastBackup = backupTime.Format("3:04 PM")
+        tr.info.Status = StatusIdle
+        tr.refresh()
+}
+
+// ready tracks whether the systray has been initialized.
+var ready bool
+
+// SetReady marks the systray as ready (called from onReady).
+func SetReady() {
+        ready = true
+}
+
+// refresh updates the systray icon and tooltip based on current info.
+func (t *Tray) refresh() {
+        if !ready {
+                return
+        }
+        switch t.info.Status {
+        case StatusIdle:
+                systray.SetTitle("✅")
+                systray.SetTooltip("Backup up to date")
+        case StatusBackingUp:
+                systray.SetTitle("🔄")
+                systray.SetTooltip("Backing up... " + t.info.Progress)
+        case StatusError:
+                systray.SetTitle("⚠️")
+                systray.SetTooltip("Backup delayed: " + t.info.ErrorMsg)
+        case StatusOffline:
+                systray.SetTitle("⏳")
+                systray.SetTooltip("Waiting for connection...")
+        }
+}
+
+// Run starts the system tray on the Tray instance. This blocks until the tray is closed.
+func (t *Tray) Run() {
+        systray.Run(onReady, onExit)
+}
+
+// GetTray returns the global tray instance.
+func GetTray() *Tray {
+        return defaultTray
+}
+
+// Run starts the system tray. This blocks until the tray is closed.
+func Run() {
+        systray.Run(onReady, onExit)
+}
+
+// Quit terminates the system tray.
+func Quit() {
+        systray.Quit()
+}
+
+// onReady is called when the systray is ready.
+func onReady() {
+        SetReady()
+        systray.SetTitle("⏳")
+        systray.SetTooltip("NAS Backup Agent starting...")
+
+        // Status item (read-only display)
+        statusItem := systray.AddMenuItem("Status: Starting...", "")
+        statusItem.Disable()
+
+        systray.AddSeparator()
+
+        // Last backup
+        lastBackupItem := systray.AddMenuItem("Last backup: —", "")
+        lastBackupItem.Disable()
+
+        // Next backup
+        nextBackupItem := systray.AddMenuItem("Next backup: —", "")
+        nextBackupItem.Disable()
+
+        systray.AddSeparator()
+
+        // About
+        aboutItem := systray.AddMenuItem("About", "")
+
+        // Update loop — refresh menu items periodically
+        go func() {
+                ticker := time.NewTicker(5 * time.Second)
+                defer ticker.Stop()
+                for range ticker.C {
+                        if t := GetTray(); t != nil {
+                                t.mu.Lock()
+                                info := t.info
+                                t.mu.Unlock()
+
+                                switch info.Status {
+                                case StatusIdle:
+                                        statusItem.SetTitle("Status: ✅ Up to date")
+                                case StatusBackingUp:
+                                        statusItem.SetTitle("Status: 🔄 Backing up...")
+                                case StatusError:
+                                        statusItem.SetTitle("Status: ⚠️ " + info.ErrorMsg)
+                                case StatusOffline:
+                                        statusItem.SetTitle("Status: ⏳ Waiting...")
+                                }
+
+                                if info.LastBackup != "" {
+                                        lastBackupItem.SetTitle("Last backup: " + info.LastBackup)
+                                }
+                                if info.NextBackup != "" {
+                                        nextBackupItem.SetTitle("Next backup: " + info.NextBackup)
+                                }
+                        }
+                }
+        }()
+
+        // Handle about click
+        go func() {
+                <-aboutItem.ClickedCh
+                logger.Info("About: NAS Backup Agent")
+        }()
+}
+
+// onExit is called when the systray is exiting.
+func onExit() {
+        logger.Info("System tray exiting")
+}

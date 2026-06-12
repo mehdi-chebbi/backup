@@ -1,0 +1,168 @@
+package config
+
+import (
+        "encoding/json"
+        "fmt"
+        "os"
+        "path/filepath"
+        "runtime"
+)
+
+// AgentVersion is the current version of the agent binary.
+const AgentVersion = "1.0.0"
+
+// Hardcoded NAS credentials (single shared account for all agents).
+const (
+        NASUser     = "mehdi"
+        NASPassword = "azeqsdwxc123"
+        NASURL      = "http://10.1.60.200:8080"
+)
+
+// DefaultDashboardURL is the default dashboard API endpoint.
+const DefaultDashboardURL = "http://10.1.60.200:3000"
+
+// Config is the agent's local configuration, persisted to disk.
+type Config struct {
+        UUID          string `json:"uuid"`
+        DashboardURL  string `json:"dashboard_url"`
+        NASURL        string `json:"nas_url"`
+        NASUser       string `json:"nas_user"`
+        NASPassword   string `json:"nas_password"`
+        AgentVersion  string `json:"agent_version"`
+        Approved      bool   `json:"approved"`
+        ScheduleGroup int    `json:"schedule_group,omitempty"`
+        ScheduleTime  string `json:"schedule_time,omitempty"`
+        BackupFolder  string `json:"backup_folder,omitempty"`
+        FirstBackup   bool     `json:"first_backup,omitempty"` // true until first backup completes
+        BackupFolders []string `json:"backup_folders,omitempty"` // folders to back up (from dashboard)
+}
+
+// IsFirstBackup returns true if the agent hasn't completed its first backup yet.
+func (c *Config) IsFirstBackup() bool {
+        return c.FirstBackup
+}
+
+// Paths returns OS-specific paths for config, state, and log files.
+type Paths struct {
+        ConfigDir string
+        ConfigFile string
+        StateFile  string
+        LogFile    string
+}
+
+// GetPaths returns the platform-specific paths.
+func GetPaths() Paths {
+        var baseDir string
+        switch runtime.GOOS {
+        case "windows":
+                baseDir = filepath.Join(os.Getenv("ProgramData"), "BackupAgent")
+        case "darwin":
+                baseDir = "/usr/local/etc/backup-agent"
+        default:
+                // Linux fallback
+                home, _ := os.UserHomeDir()
+                baseDir = filepath.Join(home, ".backup-agent")
+        }
+
+        return Paths{
+                ConfigDir:  baseDir,
+                ConfigFile: filepath.Join(baseDir, "config.json"),
+                StateFile:  filepath.Join(baseDir, "state.json"),
+                LogFile:    filepath.Join(baseDir, "agent.log"),
+        }
+}
+
+// Load reads the config from disk. Returns a default config if file doesn't exist.
+func Load() (*Config, error) {
+        paths := GetPaths()
+
+        data, err := os.ReadFile(paths.ConfigFile)
+        if err != nil {
+                if os.IsNotExist(err) {
+                        return nil, nil // No config yet — first run
+                }
+                return nil, fmt.Errorf("read config: %w", err)
+        }
+
+        var cfg Config
+        if err := json.Unmarshal(data, &cfg); err != nil {
+                return nil, fmt.Errorf("parse config: %w", err)
+        }
+
+        return &cfg, nil
+}
+
+// Save writes the config to disk, creating the directory if needed.
+func (c *Config) Save() error {
+        paths := GetPaths()
+
+        if err := os.MkdirAll(paths.ConfigDir, 0755); err != nil {
+                return fmt.Errorf("create config dir: %w", err)
+        }
+
+        data, err := json.MarshalIndent(c, "", "  ")
+        if err != nil {
+                return fmt.Errorf("marshal config: %w", err)
+        }
+
+        if err := os.WriteFile(paths.ConfigFile, data, 0644); err != nil {
+                return fmt.Errorf("write config: %w", err)
+        }
+
+        return nil
+}
+
+// DefaultConfig creates a new config with a fresh UUID and default values.
+func DefaultConfig() (*Config, error) {
+        return &Config{
+                DashboardURL: DefaultDashboardURL,
+                NASURL:       NASURL,
+                NASUser:      NASUser,
+                NASPassword:  NASPassword,
+                AgentVersion: AgentVersion,
+                Approved:     false,
+        }, nil
+}
+
+// EnsureConfig loads existing config or creates a new one with a UUID.
+func EnsureConfig() (*Config, error) {
+        cfg, err := Load()
+        if err != nil {
+                return nil, err
+        }
+
+        if cfg != nil {
+                // Fill in any missing fields
+                if cfg.NASURL == "" {
+                        cfg.NASURL = NASURL
+                }
+                if cfg.NASUser == "" {
+                        cfg.NASUser = NASUser
+                }
+                if cfg.NASPassword == "" {
+                        cfg.NASPassword = NASPassword
+                }
+                if cfg.DashboardURL == "" {
+                        cfg.DashboardURL = DefaultDashboardURL
+                }
+                return cfg, nil
+        }
+
+        // First run — generate new config
+        cfg, err = DefaultConfig()
+        if err != nil {
+                return nil, err
+        }
+
+        if err := cfg.Save(); err != nil {
+                return nil, fmt.Errorf("save new config: %w", err)
+        }
+
+        return cfg, nil
+}
+
+// SetUUID generates and saves a UUID if one doesn't exist yet.
+func (c *Config) SetUUID(uuidStr string) error {
+        c.UUID = uuidStr
+        return c.Save()
+}
