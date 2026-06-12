@@ -279,7 +279,61 @@ GET /cgi-bin/filemanager/utilRequest.cgi
 
 ---
 
-## 7. Status Codes
+## 7. Upload a File
+
+### Upload endpoint
+```
+POST /cgi-bin/filemanager/utilRequest.cgi?func=upload&type=standard&sid={sid}&dest_path={dest_path}&overwrite=1&progress=-{ShareName}-{filename}
+```
+
+**Parameters:**
+| Param | Value | Notes |
+|-------|-------|-------|
+| `func` | `upload` | Upload function |
+| `type` | `standard` | Upload type |
+| `sid` | session ID | From login |
+| `dest_path` | `/Multimedia/test-mehdi` | Target folder on NAS |
+| `overwrite` | `1` | Overwrite if file exists, `0` to skip |
+| `progress` | `-Multimedia-ta.html` | Format: `-{ShareName}-{filename}` (share name only, no subfolder path) |
+
+**Request body:** multipart/form-data with a `file` field containing the file binary.
+
+**Python example:**
+```python
+filename = "ta.html"
+dest_path = "/Multimedia/test-mehdi"
+progress = "-Multimedia-" + filename  # Share name only, no subfolder
+
+url = f"http://10.1.60.200:8080/cgi-bin/filemanager/utilRequest.cgi?func=upload&type=standard&sid={sid}&dest_path={dest_path}&overwrite=1&progress={progress}"
+
+with open("ta.html", "rb") as f:
+    resp = requests.post(url, files={"file": (filename, f, "application/octet-stream")})
+    print(resp.json())
+```
+
+**JavaScript (fetch) example:**
+```javascript
+async function uploadFile(sid, file, destPath) {
+  const filename = file.name;
+  // Extract share name from destPath (e.g. "/Multimedia/test-mehdi" → "Multimedia")
+  const shareName = destPath.split("/").filter(Boolean)[0];
+  const progress = `-${shareName}-${filename}`;
+
+  const url = `${baseUrl}/cgi-bin/filemanager/utilRequest.cgi?func=upload&type=standard&sid=${sid}&dest_path=${encodeURIComponent(destPath)}&overwrite=1&progress=${progress}`;
+
+  const formData = new FormData();
+  formData.append("file", file);
+
+  const resp = await fetch(url, { method: "POST", body: formData });
+  return resp.json();
+}
+```
+
+> ⚠️ The `progress` parameter uses only the **share name** (top-level folder), not the full subfolder path. For example, uploading to `/Multimedia/test-mehdi/ta.html` uses `progress=-Multimedia-ta.html`.
+
+---
+
+## 8. Status Codes
 
 All responses include a `status` field:
 
@@ -295,7 +349,7 @@ All responses include a `status` field:
 
 ---
 
-## 8. Session Management Tips for Your Dashboard
+## 9. Session Management Tips for Your Dashboard
 
 Since SIDs expire, here's a clean pattern for your app:
 
@@ -358,7 +412,7 @@ const shares = await nas.getShares();
 
 ---
 
-## 9. CORS Warning
+## 10. CORS Warning
 
 If you're building a **browser-based** dashboard that calls the QNAP directly, you'll likely hit **CORS errors** because the NAS doesn't send CORS headers by default.
 
@@ -371,7 +425,7 @@ The safest approach for a local dashboard: serve it from the NAS itself via the 
 
 ---
 
-## 10. Quick Reference Cheat Sheet
+## 11. Quick Reference Cheat Sheet
 
 | What | URL pattern |
 |------|-------------|
@@ -386,6 +440,7 @@ The safest approach for a local dashboard: serve it from the NAS itself via the 
 | Delete | `utilRequest.cgi?func=delete&path=/Share&file_name=F&file_total=1&sid=X` |
 | Copy | `utilRequest.cgi?func=copy&source_path=X&dest_path=Y&source_file=F&source_total=1&mode=1&sid=X` |
 | Move | `utilRequest.cgi?func=move&source_path=X&dest_path=Y&source_file=F&source_total=1&mode=1&sid=X` |
+| Upload | `POST utilRequest.cgi?func=upload&type=standard&dest_path=X&overwrite=1&progress=-ShareName-file&sid=X` |
 
 ---
 
