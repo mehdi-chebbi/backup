@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { query, queryOne, queryAll, parseJsonField } from '../db';
 import { requireAuth, requireAdmin } from '../middleware/auth';
 import { testConnection } from '../services/nas';
+import { isEmailConfigured, sendTestEmail } from '../services/email';
 import { Settings } from '../types';
 
 export const router = Router();
@@ -32,6 +33,7 @@ router.get('/', async (_req: Request, res: Response) => {
       schedule_groups: parseJsonField<string[]>(settings.schedule_groups),
       email_recipients: parseJsonField<string[]>(settings.email_recipients),
       email_triggers: parseJsonField<Settings['email_triggers']>(settings.email_triggers),
+      email_configured: isEmailConfigured(),
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -138,6 +140,19 @@ router.put('/', requireAdmin, async (req: Request, res: Response) => {
     const msg = err instanceof Error ? err.message : String(err);
     console.error('[Settings] Update error:', msg);
     res.status(500).json({ error: 'Failed to update settings' });
+  }
+});
+
+// ─── Test email configuration ────────────────────────────────────────
+
+router.post('/test-email', requireAdmin, async (_req: Request, res: Response) => {
+  try {
+    const result = await sendTestEmail();
+    res.json(result);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[Settings] Test email error:', msg);
+    res.status(500).json({ success: false, message: `Email test failed: ${msg}` });
   }
 });
 

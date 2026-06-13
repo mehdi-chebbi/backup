@@ -1,6 +1,7 @@
 import cron from 'node-cron';
 import { query, queryOne, queryAll } from '../db';
 import { getNasConfig, checkNasAvailability, getVolumes, getFolderSize } from './nas';
+import { notifyNasOffline, notifyStorageThreshold } from './email';
 
 let syncRunning = false;
 let volumeSyncJob: cron.ScheduledTask | null = null;
@@ -35,6 +36,15 @@ async function syncVolumes(): Promise<void> {
            last_synced = NOW()`,
         [vol.volume_name, capacityGb, freeSizeGb, usedSizeGb]
       );
+
+      // Check storage thresholds
+      if (capacityGb > 0) {
+        const usedPercent = Math.round((usedSizeGb / capacityGb) * 100);
+        if (usedPercent >= 80) {
+          notifyStorageThreshold(usedPercent, usedSizeGb, capacityGb)
+            .catch(err => console.error('[Email] Storage threshold notification error:', err));
+        }
+      }
     }
 
     console.log(`[NAS Sync] Volumes synced: ${volumes.length}`);
@@ -121,7 +131,7 @@ async function updateNasStatus(online: boolean): Promise<void> {
     // If NAS went offline
     if (wasOnline && !online) {
       console.log('[NAS Sync] ⚠️ NAS went offline');
-      // TODO: email notification trigger
+      notifyNasOffline().catch(err => console.error('[Email] NAS offline notification error:', err));
     }
 
     // If NAS came back online

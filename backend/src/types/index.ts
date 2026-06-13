@@ -130,6 +130,9 @@ export interface Settings {
     storage_80: boolean;
     storage_90: boolean;
     storage_95: boolean;
+    agent_offline: boolean;
+    backup_failed: boolean;
+    new_device: boolean;
   };
   nas_online: boolean;
   nas_last_check: Date | null;

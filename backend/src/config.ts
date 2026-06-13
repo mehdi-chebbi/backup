@@ -23,4 +23,10 @@ export const config = {
     warningDays: 1,
     inactiveDays: 7,
   },
+  email: {
+    clientId: process.env.EMAIL_CLIENT_ID || '',
+    clientSecret: process.env.EMAIL_CLIENT_SECRET || '',
+    tenantId: process.env.EMAIL_TENANT_ID || '',
+    senderEmail: process.env.EMAIL_SENDER || '',
+  },
 };

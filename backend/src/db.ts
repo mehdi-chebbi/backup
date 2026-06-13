@@ -139,7 +139,7 @@ CREATE TABLE IF NOT EXISTS settings (
   heartbeat_warning_days INTEGER DEFAULT 1,
   heartbeat_inactive_days INTEGER DEFAULT 7,
   email_recipients JSONB DEFAULT '[]',
-  email_triggers JSONB DEFAULT '{"nas_offline":true,"storage_80":true,"storage_90":true,"storage_95":true}',
+  email_triggers JSONB DEFAULT '{"nas_offline":true,"storage_80":true,"storage_90":true,"storage_95":true,"agent_offline":true,"backup_failed":true,"new_device":true}',
   nas_online BOOLEAN DEFAULT TRUE,
   nas_last_check TIMESTAMPTZ
 );

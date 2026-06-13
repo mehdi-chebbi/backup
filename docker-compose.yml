@@ -30,6 +30,14 @@ services:
       PGUSER: postgres
       PGPASSWORD: postgres
       PGDATABASE: nas_backup_dashboard
+      # Outlook OAuth2 (Microsoft Graph API)
+      # Register an app in Azure AD → App Registrations
+      # Grant "Mail.Send" Application permission
+      # Set EMAIL_SENDER to a Microsoft 365 mailbox in your tenant
+      EMAIL_CLIENT_ID: xxxxxx
+      EMAIL_CLIENT_SECRET: xxxxxx
+      EMAIL_TENANT_ID: xxxxx
+      EMAIL_SENDER: mehdi.chebbi@oss.org.tn
     ports:
       - "3001:3001"
     volumes:
@@ -45,7 +53,7 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     ports:
-      - "80:80"
+      - "8080:80"
     depends_on:
       - backend
 

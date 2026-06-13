@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { query, queryOne, parseJsonField } from '../db';
 import { v4 as uuidv4 } from 'uuid';
 import path from 'path';
+import { notifyNewDevice, notifyBackupFailed } from '../services/email';
 
 export const router = Router();
 
@@ -44,6 +45,10 @@ router.post('/register', async (req: Request, res: Response) => {
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'pending')`,
       [uuid, hostname, username, os, os_version || null, ip_address || null, agent_version || '1.0.0', cpu || null, ram_gb || null, disk_total_gb || null, disk_free_gb || null]
     );
+
+    // Notify admins about new device
+    notifyNewDevice(hostname, username, os)
+      .catch(err => console.error('[Email] New device notification error:', err));
 
     res.json({ approved: false, message: 'Device registered. Pending admin approval.' });
   } catch (err: unknown) {
@@ -212,6 +217,18 @@ router.post('/backup-log', async (req: Request, res: Response) => {
           );
         }
       }
+    }
+
+    // Notify on failed backup
+    if (status === 'failed') {
+      const agentInfo = await queryOne<{ display_name: string; username: string }>(
+        'SELECT display_name, username FROM agents WHERE uuid = $1',
+        [uuid]
+      );
+      const agentName = agentInfo?.display_name || agentInfo?.username || uuid;
+      const errorCount = Array.isArray(errors) ? errors.length : 0;
+      notifyBackupFailed(agentName, files_scanned || 0, errorCount)
+        .catch(err => console.error('[Email] Backup failed notification error:', err));
     }
 
     res.json({ success: true });

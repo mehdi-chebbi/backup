@@ -47,8 +47,14 @@ export function SettingsPage() {
     storage_80: true,
     storage_90: true,
     storage_95: true,
+    agent_offline: true,
+    backup_failed: true,
+    new_device: true,
   });
   const [newEmail, setNewEmail] = useState('');
+  const [emailConfigured, setEmailConfigured] = useState(false);
+  const [testingEmail, setTestingEmail] = useState(false);
+  const [testEmailResult, setTestEmailResult] = useState<{ success: boolean; message: string } | null>(null);
 
   // Dashboard users
   const [newUsername, setNewUsername] = useState('');
@@ -77,7 +83,8 @@ export function SettingsPage() {
       setWarningDays(s.heartbeat_warning_days);
       setInactiveDays(s.heartbeat_inactive_days);
       setEmailRecipients(s.email_recipients || []);
-      setEmailTriggers(s.email_triggers || { nas_offline: true, storage_80: true, storage_90: true, storage_95: true });
+      setEmailTriggers(s.email_triggers || { nas_offline: true, storage_80: true, storage_90: true, storage_95: true, agent_offline: true, backup_failed: true, new_device: true });
+      setEmailConfigured(s.email_configured || false);
     } catch (err) {
       console.error('Settings fetch error:', err);
     } finally {
@@ -137,6 +144,20 @@ export function SettingsPage() {
       setTestResult({ success: false, message: msg });
     } finally {
       setTestingConnection(false);
+    }
+  };
+
+  const handleTestEmail = async () => {
+    setTestingEmail(true);
+    setTestEmailResult(null);
+    try {
+      const result = await settingsApi.testEmail();
+      setTestEmailResult(result);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Test failed';
+      setTestEmailResult({ success: false, message: msg });
+    } finally {
+      setTestingEmail(false);
     }
   };
 
@@ -455,12 +476,30 @@ export function SettingsPage() {
               <CardTitle className="text-base flex items-center gap-2">
                 <Mail className="h-4 w-4" />
                 Email Notifications
+                {emailConfigured ? (
+                  <Badge variant="default" className="bg-green-600 text-xs">OAuth2 Configured</Badge>
+                ) : (
+                  <Badge variant="destructive" className="text-xs">Not Configured</Badge>
+                )}
               </CardTitle>
               <CardDescription>
-                Configure NAS-level alert emails. Agent-level events are visible on the dashboard only.
+                Email alerts via Outlook OAuth2 (Microsoft Graph API).
+                {!emailConfigured && ' Set EMAIL_CLIENT_ID, EMAIL_CLIENT_SECRET, EMAIL_TENANT_ID, and EMAIL_SENDER in your environment to enable.'}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
+              {!emailConfigured && (
+                <div className="rounded-md bg-destructive/10 border border-destructive/20 p-3 text-sm text-destructive">
+                  <strong>OAuth2 not configured.</strong> Add the following environment variables to your docker-compose.yml or .env file:
+                  <ul className="mt-1 ml-4 list-disc text-xs space-y-0.5">
+                    <li><code>EMAIL_CLIENT_ID</code> — Azure AD App Client ID</li>
+                    <li><code>EMAIL_CLIENT_SECRET</code> — Azure AD App Client Secret</li>
+                    <li><code>EMAIL_TENANT_ID</code> — Azure AD Tenant ID</li>
+                    <li><code>EMAIL_SENDER</code> — Microsoft 365 email address to send from</li>
+                  </ul>
+                </div>
+              )}
+
               <div className="space-y-2">
                 <Label>Recipient Emails</Label>
                 {emailRecipients.map((email) => (
@@ -492,10 +531,13 @@ export function SettingsPage() {
               <div className="space-y-2">
                 <Label>Triggers</Label>
                 {[
-                  { key: 'nas_offline' as const, label: 'NAS offline (unreachable for 15+ minutes)' },
+                  { key: 'nas_offline' as const, label: 'NAS offline (unreachable)' },
                   { key: 'storage_80' as const, label: 'NAS storage above 80%' },
                   { key: 'storage_90' as const, label: 'NAS storage above 90%' },
                   { key: 'storage_95' as const, label: 'NAS storage above 95%' },
+                  { key: 'agent_offline' as const, label: 'Agent offline (no heartbeat)' },
+                  { key: 'backup_failed' as const, label: 'Backup failed' },
+                  { key: 'new_device' as const, label: 'New device pending approval' },
                 ].map(({ key, label }) => (
                   <label key={key} className="flex items-center gap-3 cursor-pointer">
                     <Checkbox
@@ -509,10 +551,22 @@ export function SettingsPage() {
                 ))}
               </div>
 
-              <Button onClick={() => handleSave('email')} disabled={saving}>
-                <Save className="mr-2 h-4 w-4" />
-                {saving ? 'Saving...' : 'Save'}
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button onClick={() => handleSave('email')} disabled={saving}>
+                  <Save className="mr-2 h-4 w-4" />
+                  {saving ? 'Saving...' : 'Save'}
+                </Button>
+                {emailConfigured && (
+                  <Button variant="outline" onClick={handleTestEmail} disabled={testingEmail || emailRecipients.length === 0}>
+                    {testingEmail ? 'Sending...' : 'Send Test Email'}
+                  </Button>
+                )}
+              </div>
+              {testEmailResult && (
+                <p className={`text-sm ${testEmailResult.success ? 'text-green-600' : 'text-destructive'}`}>
+                  {testEmailResult.message}
+                </p>
+              )}
             </CardContent>
           </Card>
         </TabsContent>

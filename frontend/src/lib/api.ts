@@ -320,9 +320,13 @@ export interface Settings {
     storage_80: boolean;
     storage_90: boolean;
     storage_95: boolean;
+    agent_offline: boolean;
+    backup_failed: boolean;
+    new_device: boolean;
   };
   nas_online: boolean;
   nas_last_check: string | null;
+  email_configured: boolean;
 }
 
 export interface DashboardUser {
@@ -343,6 +347,10 @@ export const settingsApi = {
     request<{ success: boolean; message: string }>('/settings/test-connection', {
       method: 'POST',
       body: JSON.stringify({ url, user, password }),
+    }),
+  testEmail: () =>
+    request<{ success: boolean; message: string }>('/settings/test-email', {
+      method: 'POST',
     }),
   getDashboardUsers: () => request<DashboardUser[]>('/settings/dashboard-users'),
   addDashboardUser: (username: string, password: string, role: string) =>
