@@ -225,12 +225,14 @@ func main() {
         // ─── Main Loop ──────────────────────────────────────────────────
         logger.Info("Entering main loop...")
 
-        heartbeatInterval := 5 * time.Minute
+        heartbeatInterval := 10 * time.Second
         metadataInterval := 24 * time.Hour
         lastMetadata := time.Now()
 
         heartbeatTicker := time.NewTicker(heartbeatInterval)
         defer heartbeatTicker.Stop()
+
+        triggerHeartbeat := make(chan struct{}, 1)
 
         // Retry registration in background if it failed initially
         if !state.IsRegistered() {
@@ -257,6 +259,10 @@ func main() {
                                 state.Set(true, resp.Approved)
                                 if resp.Approved {
                                         logger.Info("Agent APPROVED ✅")
+                                        select {
+                                        case triggerHeartbeat <- struct{}{}:
+                                        default:
+                                        }
                                 } else {
                                         logger.Info("Agent registered — still PENDING approval ⏳")
                                 }
@@ -280,6 +286,10 @@ func main() {
                                 if configResp.Approved {
                                         state.Set(true, true)
                                         logger.Info("Agent APPROVED ✅ (detected via config check)")
+                                        select {
+                                        case triggerHeartbeat <- struct{}{}:
+                                        default:
+                                        }
                                         return true
                                 }
                                 return false
@@ -301,7 +311,12 @@ func main() {
                 }()
         }
 
-        for range heartbeatTicker.C {
+        for {
+                select {
+                case <-heartbeatTicker.C:
+                case <-triggerHeartbeat:
+                        heartbeatTicker.Reset(heartbeatInterval)
+                }
                 // ─── Heartbeat ───────────────────────────────────────────
                 // Heartbeat goes to the Dashboard API — not gated by NAS reachability.
                 // NAS reachability only gates backup operations (Phase 2).
