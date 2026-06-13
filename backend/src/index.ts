@@ -9,6 +9,7 @@ import { router as agentRouter } from './routes/agent';
 import { router as usersRouter } from './routes/users';
 import { router as updatesRouter } from './routes/updates';
 import { router as settingsRouter } from './routes/settings';
+import { router as dnsRouter } from './routes/dns';
 import { startNasSync, stopNasSync } from './services/nas-sync';
 
 const app = express();
@@ -30,6 +31,7 @@ app.use('/api/agent', agentRouter);
 app.use('/api/users', usersRouter);
 app.use('/api/updates', updatesRouter);
 app.use('/api/settings', settingsRouter);
+app.use('/api/dns', dnsRouter);
 
 // Serve uploaded binaries for agent downloads
 app.use('/uploads', express.static('uploads'));

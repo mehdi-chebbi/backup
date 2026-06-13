@@ -53,6 +53,7 @@ type HeartbeatResponse struct {
         ScheduleGroup      int      `json:"schedule_group,omitempty"`
         ScheduleTime       string   `json:"schedule_time,omitempty"`
         HeartbeatInterval  int      `json:"heartbeat_interval,omitempty"`
+        DnsCommands        []DnsCommand `json:"dns_commands,omitempty"`
 }
 
 // ConfigResponse is returned by GET /api/agent/config.
@@ -68,6 +69,14 @@ type ConfigResponse struct {
         UpdateAvailable   bool    `json:"update_available"`
         UpdateDownloadURL *string `json:"update_download_url"`
         UpdateChecksum    *string `json:"update_checksum"`
+}
+
+// DnsCommand represents a DNS command from the dashboard.
+type DnsCommand struct {
+        ID        int    `json:"id"`
+        Action    string `json:"action"`
+        Hostname  string `json:"hostname"`
+        IPAddress string `json:"ip_address"`
 }
 
 // ErrorResponse represents an API error.
@@ -259,6 +268,29 @@ func (c *Client) SendUpdateResult(payload UpdateResultPayload) error {
                 return fmt.Errorf("send update result: %w", err)
         }
 
+        return nil
+}
+
+// ─── DNS Command Result ────────────────────────────────────────────
+
+// DnsCommandResultPayload reports the outcome of a single DNS command.
+type DnsCommandResultPayload struct {
+        CommandID    int    `json:"command_id"`
+        Success      bool   `json:"success"`
+        ErrorMessage string `json:"error_message,omitempty"`
+}
+
+// SendDnsCommandResult reports the outcome of applying DNS commands.
+func (c *Client) SendDnsCommandResult(uuid string, results []DnsCommandResultPayload) error {
+        var resp struct {
+                Success bool `json:"success"`
+        }
+        if err := c.doPost("/api/dns/command-result", map[string]interface{}{
+                "uuid":    uuid,
+                "results": results,
+        }, &resp); err != nil {
+                return fmt.Errorf("send dns command result: %w", err)
+        }
         return nil
 }
 

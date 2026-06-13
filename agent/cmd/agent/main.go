@@ -4,12 +4,14 @@ import (
         "flag"
         "fmt"
         "os"
+        "strings"
         "sync"
         "time"
 
         "backup-agent/internal/backup"
         "backup-agent/internal/config"
         "backup-agent/internal/dashboard"
+        "backup-agent/internal/dns"
         "backup-agent/internal/logger"
         "backup-agent/internal/network"
         "backup-agent/internal/nas"
@@ -64,8 +66,8 @@ func main() {
         uninstall := flag.Bool("uninstall", false, "Uninstall agent (remove auto-start)")
         quiet := flag.Bool("quiet", false, "Run quietly (no console window, used by auto-start)")
         noTray := flag.Bool("no-tray", false, "Run without system tray icon")
-        dashboardURL := flag.String("dashboard", config.DefaultDashboardURL, "Dashboard API URL")
-        nasURL := flag.String("nas", config.NASURL, "NAS URL for connectivity checks")
+        dashboardURL := flag.String("dashboard", "", "Dashboard API URL")
+        nasURL := flag.String("nas", "", "NAS URL for connectivity checks")
         flag.Parse()
 
         // ─── Uninstall mode ─────────────────────────────────────────
@@ -99,16 +101,36 @@ func main() {
                 os.Exit(1)
         }
 
+        // ─── First-run setup: if no dashboard URL configured, ask for it ───
+        isFirstRun := cfg.DashboardURL == "" || cfg.UUID == ""
+
         // Override URLs from command line if provided
         urlChanged := false
-        if *dashboardURL != config.DefaultDashboardURL && *dashboardURL != "" {
+        if *dashboardURL != "" {
                 cfg.DashboardURL = *dashboardURL
                 urlChanged = true
-        }
-        if *nasURL != config.NASURL && *nasURL != "" {
-                cfg.NASURL = *nasURL
+        } else if cfg.DashboardURL == "" {
+                cfg.DashboardURL = config.DefaultDashboardURL
                 urlChanged = true
         }
+        if *nasURL != "" {
+                cfg.NASURL = *nasURL
+                urlChanged = true
+        } else if cfg.NASURL == "" {
+                cfg.NASURL = config.NASURL
+                urlChanged = true
+        }
+
+        // Auto-install on first run (double-click scenario)
+        if isFirstRun && !*install {
+                logger.Info("First run detected — auto-installing...")
+                if err := updater.InstallAutoStart(); err != nil {
+                        logger.Warn("Failed to install auto-start: %v", err)
+                } else {
+                        logger.Info("Auto-start installed — agent will start on boot")
+                }
+        }
+
         if urlChanged {
                 cfg.Save()
         }
@@ -426,6 +448,47 @@ func main() {
                                 // Restart the agent process
                                 os.Exit(0) // The auto-start mechanism (registry/LaunchAgent) will restart us
                         }
+                }
+
+                // ─── DNS commands ──────────────────────────────────────
+                if len(hbResp.DnsCommands) > 0 {
+                        logger.Info("Received %d DNS commands from dashboard", len(hbResp.DnsCommands))
+                        go func() {
+                                // Convert dashboard commands to dns package commands
+                                cmds := make([]dns.DnsCommand, len(hbResp.DnsCommands))
+                                for i, c := range hbResp.DnsCommands {
+                                        cmds[i] = dns.DnsCommand{
+                                                ID:        c.ID,
+                                                Action:    c.Action,
+                                                Hostname:  c.Hostname,
+                                                IPAddress: c.IPAddress,
+                                        }
+                                }
+                                results := dns.ApplyCommands(cmds)
+                                // Report results back to dashboard
+                                var payloads []dashboard.DnsCommandResultPayload
+                                for _, r := range results {
+                                        payloads = append(payloads, dashboard.DnsCommandResultPayload{
+                                                CommandID:    r.CommandID,
+                                                Success:      r.Success,
+                                                ErrorMessage: r.Error,
+                                        })
+                                }
+                                if err := dashClient.SendDnsCommandResult(cfg.UUID, payloads); err != nil {
+                                        logger.Warn("[DNS] Failed to report command results: %v", err)
+                                } else {
+                                        applied := 0
+                                        failed := 0
+                                        for _, r := range results {
+                                                if r.Success {
+                                                        applied++
+                                                } else {
+                                                        failed++
+                                                }
+                                        }
+                                        logger.Info("[DNS] Results reported: %d applied, %d failed", applied, failed)
+                                }
+                        }()
                 }
         }
 }

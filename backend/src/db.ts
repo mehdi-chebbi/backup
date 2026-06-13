@@ -143,6 +143,27 @@ CREATE TABLE IF NOT EXISTS settings (
   nas_online BOOLEAN DEFAULT TRUE,
   nas_last_check TIMESTAMPTZ
 );
+
+CREATE TABLE IF NOT EXISTS dns_records (
+  id SERIAL PRIMARY KEY,
+  hostname VARCHAR(255) UNIQUE NOT NULL,
+  ip_address VARCHAR(50) NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS dns_commands (
+  id SERIAL PRIMARY KEY,
+  agent_uuid UUID REFERENCES agents(uuid) ON DELETE CASCADE,
+  record_id INTEGER REFERENCES dns_records(id) ON DELETE CASCADE,
+  action VARCHAR(20) NOT NULL,
+  hostname VARCHAR(255) NOT NULL,
+  ip_address VARCHAR(50) NOT NULL,
+  status VARCHAR(50) DEFAULT 'pending',
+  error_message TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  applied_at TIMESTAMPTZ
+);
 `;
 
 // ─── Indexes ───────────────────────────────────────────────────────
@@ -158,6 +179,9 @@ CREATE INDEX IF NOT EXISTS idx_alerts_agent_uuid ON alerts(agent_uuid);
 CREATE INDEX IF NOT EXISTS idx_alerts_is_active ON alerts(is_active);
 CREATE INDEX IF NOT EXISTS idx_agent_update_statuses_agent_uuid ON agent_update_statuses(agent_uuid);
 CREATE INDEX IF NOT EXISTS idx_agent_update_statuses_update_id ON agent_update_statuses(update_id);
+CREATE INDEX IF NOT EXISTS idx_dns_commands_agent_uuid ON dns_commands(agent_uuid);
+CREATE INDEX IF NOT EXISTS idx_dns_commands_status ON dns_commands(status);
+CREATE INDEX IF NOT EXISTS idx_dns_records_hostname ON dns_records(hostname);
 `;
 
 // ─── Default settings row ──────────────────────────────────────────

@@ -4,6 +4,7 @@ import {
   LayoutDashboard,
   Users,
   RefreshCw,
+  Globe,
   Settings,
   LogOut,
   Shield,
@@ -14,6 +15,7 @@ const navItems = [
   { to: '/', icon: LayoutDashboard, label: 'Dashboard' },
   { to: '/users', icon: Users, label: 'Users' },
   { to: '/updates', icon: RefreshCw, label: 'Updates' },
+  { to: '/dns', icon: Globe, label: 'DNS' },
   { to: '/settings', icon: Settings, label: 'Settings' },
 ];
 

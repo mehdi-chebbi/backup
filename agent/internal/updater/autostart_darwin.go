@@ -3,14 +3,16 @@
 package updater
 
 import (
-        "fmt"
-        "os"
-        "path/filepath"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 
-        "backup-agent/internal/logger"
+	"backup-agent/internal/logger"
 )
 
-const launchAgentPlist = `<?xml version="1.0" encoding="UTF-8"?>
+// LaunchDaemon plist template — runs as root, so the agent can write /etc/hosts
+const launchDaemonPlist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -32,43 +34,83 @@ const launchAgentPlist = `<?xml version="1.0" encoding="UTF-8"?>
 </dict>
 </plist>`
 
+const daemonPlistPath = "/Library/LaunchDaemons/com.nas-backup.agent.plist"
+
 func installPlatformAutoStart(exePath string) error {
-        homeDir, err := os.UserHomeDir()
-        if err != nil {
-                return fmt.Errorf("get home dir: %w", err)
-        }
+	plistContent := fmt.Sprintf(launchDaemonPlist, exePath)
 
-        launchAgentsDir := filepath.Join(homeDir, "Library", "LaunchAgents")
-        if err := os.MkdirAll(launchAgentsDir, 0755); err != nil {
-                return fmt.Errorf("create LaunchAgents dir: %w", err)
-        }
+	// Write plist to a temp file first
+	tmpFile, err := os.CreateTemp("", "com.nas-backup.agent.plist")
+	if err != nil {
+		return fmt.Errorf("create temp plist: %w", err)
+	}
+	defer os.Remove(tmpFile.Name())
 
-        plistPath := filepath.Join(launchAgentsDir, "com.nas-backup.agent.plist")
-        plistContent := fmt.Sprintf(launchAgentPlist, exePath)
+	if _, err := tmpFile.WriteString(plistContent); err != nil {
+		tmpFile.Close()
+		return fmt.Errorf("write temp plist: %w", err)
+	}
+	tmpFile.Close()
 
-        if err := os.WriteFile(plistPath, []byte(plistContent), 0644); err != nil {
-                return fmt.Errorf("write plist: %w", err)
-        }
+	// Copy to /Library/LaunchDaemons (requires sudo)
+	// First try: direct write (if we're already root)
+	if os.Getuid() == 0 {
+		if err := os.WriteFile(daemonPlistPath, []byte(plistContent), 0644); err != nil {
+			return fmt.Errorf("write daemon plist: %w", err)
+		}
+	} else {
+		// Use osascript to prompt for admin credentials and copy the file
+		// This avoids requiring the user to manually run sudo
+		cpCmd := exec.Command("osascript", "-e",
+			fmt.Sprintf(`do shell script "cp %s %s && chmod 644 %s" with administrator privileges`,
+				tmpFile.Name(), daemonPlistPath, daemonPlistPath))
+		if output, err := cpCmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("install daemon plist (needs admin): %w — %s", err, string(output))
+		}
+	}
 
-        logger.Info("Auto-start registered as macOS LaunchAgent ✅")
-        return nil
+	// Load the daemon
+	loadCmd := exec.Command("launchctl", "load", daemonPlistPath)
+	if output, err := loadCmd.CombinedOutput(); err != nil {
+		logger.Warn("launchctl load failed (may already be loaded): %v — %s", err, string(output))
+	}
+
+	// Also remove any old LaunchAgent plist (migration from previous version)
+	homeDir, _ := os.UserHomeDir()
+	if homeDir != "" {
+		oldPlist := filepath.Join(homeDir, "Library", "LaunchAgents", "com.nas-backup.agent.plist")
+		if _, err := os.Stat(oldPlist); err == nil {
+			// Unload old agent
+			exec.Command("launchctl", "unload", oldPlist).CombinedOutput()
+			os.Remove(oldPlist)
+			logger.Info("Removed old LaunchAgent plist (migrated to LaunchDaemon)")
+		}
+	}
+
+	logger.Info("Auto-start registered as macOS LaunchDaemon (root) ✅")
+	return nil
 }
 
 func uninstallPlatformAutoStart() error {
-        homeDir, err := os.UserHomeDir()
-        if err != nil {
-                return fmt.Errorf("get home dir: %w", err)
-        }
+	// Unload the daemon
+	unloadCmd := exec.Command("launchctl", "unload", daemonPlistPath)
+	if output, err := unloadCmd.CombinedOutput(); err != nil {
+		logger.Warn("launchctl unload failed: %v — %s", err, string(output))
+	}
 
-        plistPath := filepath.Join(homeDir, "Library", "LaunchAgents", "com.nas-backup.agent.plist")
-        if _, err := os.Stat(plistPath); os.IsNotExist(err) {
-                return nil // Already removed
-        }
+	// Remove the plist
+	if os.Getuid() == 0 {
+		if err := os.Remove(daemonPlistPath); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove daemon plist: %w", err)
+		}
+	} else {
+		rmCmd := exec.Command("osascript", "-e",
+			fmt.Sprintf(`do shell script "rm -f %s" with administrator privileges`, daemonPlistPath))
+		if output, err := rmCmd.CombinedOutput(); err != nil {
+			logger.Warn("Failed to remove daemon plist (needs admin): %v — %s", err, string(output))
+		}
+	}
 
-        if err := os.Remove(plistPath); err != nil {
-                return fmt.Errorf("remove plist: %w", err)
-        }
-
-        logger.Info("Auto-start removed from macOS LaunchAgents ✅")
-        return nil
+	logger.Info("Auto-start removed from macOS LaunchDaemons ✅")
+	return nil
 }

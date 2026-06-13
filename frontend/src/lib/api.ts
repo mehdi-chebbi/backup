@@ -372,6 +372,57 @@ export const settingsApi = {
     request<{ success: boolean }>(`/settings/dashboard-users/${id}`, { method: 'DELETE' }),
 };
 
+// ─── DNS ───────────────────────────────────────────────────────────
+
+export interface DnsRecord {
+  id: number;
+  hostname: string;
+  ip_address: string;
+  created_at: string;
+  updated_at: string;
+  pending_count: number;
+  applied_count: number;
+  failed_count: number;
+}
+
+export interface DnsCommandStatus {
+  id: number;
+  agent_uuid: string;
+  record_id: number;
+  action: string;
+  hostname: string;
+  ip_address: string;
+  status: string;
+  error_message: string | null;
+  created_at: string;
+  applied_at: string | null;
+  display_name: string | null;
+  agent_hostname: string;
+}
+
+export const dnsApi = {
+  listRecords: () => request<DnsRecord[]>('/dns/records'),
+
+  createRecord: (hostname: string, ip_address: string) =>
+    request<DnsRecord & { agents_notified: number }>('/dns/records', {
+      method: 'POST',
+      body: JSON.stringify({ hostname, ip_address }),
+    }),
+
+  updateRecord: (id: number, data: { hostname?: string; ip_address?: string }) =>
+    request<DnsRecord>(`/dns/records/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+
+  deleteRecord: (id: number) =>
+    request<{ success: boolean; agents_notified_for_removal: number }>(`/dns/records/${id}`, {
+      method: 'DELETE',
+    }),
+
+  getStatus: () => request<DnsCommandStatus[]>('/dns/status'),
+};
+
 // ─── Helpers ───────────────────────────────────────────────────────
 
 export function formatSize(bytes: number): string {

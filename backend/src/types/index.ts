@@ -138,6 +138,27 @@ export interface Settings {
   nas_last_check: Date | null;
 }
 
+export interface DnsRecord {
+  id: number;
+  hostname: string;
+  ip_address: string;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface DnsCommand {
+  id: number;
+  agent_uuid: string;
+  record_id: number;
+  action: 'add' | 'remove';
+  hostname: string;
+  ip_address: string;
+  status: 'pending' | 'applied' | 'failed';
+  error_message: string | null;
+  created_at: Date;
+  applied_at: Date | null;
+}
+
 export interface KpiData {
   totalStorageUsed: number;
   totalStorageCapacity: number;

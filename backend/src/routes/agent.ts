@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { query, queryOne, parseJsonField } from '../db';
+import { query, queryAll, queryOne, parseJsonField } from '../db';
 import { v4 as uuidv4 } from 'uuid';
 import path from 'path';
 import { notifyNewDevice, notifyBackupFailed } from '../services/email';
@@ -148,6 +148,17 @@ router.post('/heartbeat', async (req: Request, res: Response) => {
       await query('UPDATE agents SET force_backup = FALSE WHERE uuid = $1', [uuid]);
     }
 
+    // Check for pending DNS commands
+    const dnsCommands = await queryAll<{
+      id: number;
+      action: string;
+      hostname: string;
+      ip_address: string;
+    }>(
+      "SELECT id, action, hostname, ip_address FROM dns_commands WHERE agent_uuid = $1 AND status = 'pending' ORDER BY created_at ASC LIMIT 50",
+      [uuid]
+    );
+
     res.json({
       approved: agent.status === 'approved',
       config_updated: false, // Could track config version for smarter updates
@@ -156,6 +167,12 @@ router.post('/heartbeat', async (req: Request, res: Response) => {
       update_download_url: updateDownloadUrl,
       update_checksum: updateChecksum,
       latest_version: latestVersion,
+      dns_commands: dnsCommands.map((c: { id: number; action: string; hostname: string; ip_address: string }) => ({
+        id: c.id,
+        action: c.action,
+        hostname: c.hostname,
+        ip_address: c.ip_address,
+      })),
       ...config,
     });
   } catch (err: unknown) {

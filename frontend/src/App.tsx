@@ -7,6 +7,7 @@ import { LoginPage } from '@/pages/login';
 import { DashboardPage } from '@/pages/dashboard';
 import { UsersPage, UserDetailPage } from '@/pages/users';
 import { UpdatesPage } from '@/pages/updates';
+import { DnsPage } from '@/pages/dns';
 import { SettingsPage } from '@/pages/settings';
 
 export default function App() {
@@ -26,6 +27,7 @@ export default function App() {
             <Route path="users" element={<UsersPage />} />
             <Route path="users/:uuid" element={<UserDetailPage />} />
             <Route path="updates" element={<UpdatesPage />} />
+            <Route path="dns" element={<DnsPage />} />
             <Route path="settings" element={<SettingsPage />} />
           </Route>
         </Routes>
