@@ -376,28 +376,49 @@ export function SettingsPage() {
               </CardTitle>
               <CardDescription>
                 Agents are assigned round-robin to these groups on approval.
+                Each group backs up twice daily — morning and afternoon.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
-              {scheduleGroups.map((time, i) => (
-                <div key={i} className="flex items-center gap-3">
-                  <span className="text-sm text-muted-foreground w-24">Group {i + 1}:</span>
-                  <Input
-                    type="time"
-                    value={time}
-                    onChange={(e) => updateScheduleGroup(i, e.target.value)}
-                    className="h-9 w-32"
-                  />
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-8 w-8"
-                    onClick={() => removeScheduleGroup(i)}
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </Button>
-                </div>
-              ))}
+              {scheduleGroups.map((time, i) => {
+                const parts = time.split(',');
+                const morning = parts[0]?.trim() || '';
+                const afternoon = parts[1]?.trim() || '';
+                return (
+                  <div key={i} className="flex items-center gap-3">
+                    <span className="text-sm text-muted-foreground w-24">Group {i + 1}:</span>
+                    <div className="flex items-center gap-2">
+                      <Input
+                        type="time"
+                        value={morning}
+                        onChange={(e) => {
+                          const val = afternoon ? `${e.target.value},${afternoon}` : e.target.value;
+                          updateScheduleGroup(i, val);
+                        }}
+                        className="h-9 w-32"
+                      />
+                      <span className="text-xs text-muted-foreground">+</span>
+                      <Input
+                        type="time"
+                        value={afternoon}
+                        onChange={(e) => {
+                          const val = morning ? `${morning},${e.target.value}` : e.target.value;
+                          updateScheduleGroup(i, val);
+                        }}
+                        className="h-9 w-32"
+                      />
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8"
+                      onClick={() => removeScheduleGroup(i)}
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </Button>
+                  </div>
+                );
+              })}
               <Button variant="outline" size="sm" onClick={addScheduleGroup}>
                 <Plus className="mr-1 h-3 w-3" />
                 Add Group

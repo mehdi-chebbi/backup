@@ -11,8 +11,16 @@ import { Progress } from '@/components/ui/progress';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import {
   Upload, Send, CheckCircle, Download, AlertTriangle, Trash2,
-  Package, Clock, RefreshCw,
+  Package, Clock, RefreshCw, Monitor, Apple,
 } from 'lucide-react';
+
+type OsTab = 'windows' | 'macos';
+
+// Check if an update has binaries for a given OS
+function hasBinaryForOs(update: AgentUpdate, os: OsTab): boolean {
+  if (os === 'windows') return !!update.windows_binary;
+  return !!update.macos_binary || !!update.macos_arm_binary;
+}
 
 export function UpdatesPage() {
   const { isAdmin } = useAuth();
@@ -26,6 +34,7 @@ export function UpdatesPage() {
   const [uploadError, setUploadError] = useState('');
   const [uploadSuccess, setUploadSuccess] = useState('');
   const [activeTab, setActiveTab] = useState('deploy');
+  const [osTab, setOsTab] = useState<OsTab>('windows');
 
   // Upload form
   const [version, setVersion] = useState('');
@@ -52,9 +61,9 @@ export function UpdatesPage() {
     fetchData();
   }, [fetchData]);
 
-  const fetchStatuses = useCallback(async (updateId: number) => {
+  const fetchStatuses = useCallback(async (updateId: number, os?: OsTab) => {
     try {
-      const data = await updatesApi.getStatus(updateId);
+      const data = await updatesApi.getStatus(updateId, os);
       setStatuses(data);
     } catch (err) {
       console.error('Status fetch error:', err);
@@ -63,9 +72,9 @@ export function UpdatesPage() {
 
   useEffect(() => {
     if (selectedUpdate) {
-      fetchStatuses(selectedUpdate);
+      fetchStatuses(selectedUpdate, osTab);
     }
-  }, [selectedUpdate, fetchStatuses]);
+  }, [selectedUpdate, osTab, fetchStatuses]);
 
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -104,8 +113,8 @@ export function UpdatesPage() {
   const handlePushAll = async (id: number) => {
     setPushing(true);
     try {
-      await updatesApi.pushAll(id);
-      await fetchStatuses(id);
+      await updatesApi.pushAll(id, osTab);
+      await fetchStatuses(id, osTab);
       await fetchData();
     } catch (err) {
       console.error('Push error:', err);
@@ -132,7 +141,22 @@ export function UpdatesPage() {
     return <div className="text-muted-foreground">Loading updates...</div>;
   }
 
+  // Filter updates for current OS tab
+  const filteredUpdates = updates.filter(u => hasBinaryForOs(u, osTab));
   const selectedUpdateData = updates.find(u => u.id === selectedUpdate);
+
+  // When switching OS tab, deselect if selected update doesn't have binary for new OS
+  const handleOsTabChange = (newOs: string) => {
+    const os = newOs as OsTab;
+    setOsTab(os);
+    if (selectedUpdate) {
+      const sel = updates.find(u => u.id === selectedUpdate);
+      if (sel && !hasBinaryForOs(sel, os)) {
+        setSelectedUpdate(null);
+        setStatuses([]);
+      }
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -162,14 +186,46 @@ export function UpdatesPage() {
 
         {/* Deployment Status Tab */}
         <TabsContent value="deploy">
+          {/* OS sub-tabs */}
+          <div className="mb-4">
+            <div className="inline-flex h-9 items-center justify-center rounded-lg bg-muted p-1 text-muted-foreground">
+              <button
+                onClick={() => handleOsTabChange('windows')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-sm font-medium transition-colors ${
+                  osTab === 'windows'
+                    ? 'bg-background text-foreground shadow'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <Monitor className="h-3.5 w-3.5" />
+                Windows
+              </button>
+              <button
+                onClick={() => handleOsTabChange('macos')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-sm font-medium transition-colors ${
+                  osTab === 'macos'
+                    ? 'bg-background text-foreground shadow'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <Apple className="h-3.5 w-3.5" />
+                macOS
+              </button>
+            </div>
+          </div>
+
           <div className="grid grid-cols-3 gap-6">
             {/* Updates list */}
             <div className="col-span-1 space-y-3">
-              <h3 className="text-sm font-medium text-muted-foreground">Versions</h3>
-              {updates.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No versions uploaded yet</p>
+              <h3 className="text-sm font-medium text-muted-foreground">
+                {osTab === 'windows' ? 'Windows' : 'macOS'} Versions
+              </h3>
+              {filteredUpdates.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  No {osTab === 'windows' ? 'Windows' : 'macOS'} versions uploaded yet
+                </p>
               ) : (
-                updates.map((update) => {
+                filteredUpdates.map((update) => {
                   const updated = update.updated_count || 0;
                   const downloading = update.downloading_count || 0;
                   const pending = update.pending_count || 0;
@@ -187,11 +243,28 @@ export function UpdatesPage() {
                       <CardContent className="p-4">
                         <div className="flex items-center justify-between mb-2">
                           <span className="font-medium">v{update.version}</span>
-                          {update.pushed_at ? (
-                            <Badge variant="success">Pushed</Badge>
-                          ) : (
-                            <Badge variant="secondary">Draft</Badge>
-                          )}
+                          <div className="flex items-center gap-1.5">
+                            {osTab === 'windows' && update.windows_binary && (
+                              <Badge variant="outline" className="text-xs gap-1">
+                                <Monitor className="h-2.5 w-2.5" /> Win
+                              </Badge>
+                            )}
+                            {osTab === 'macos' && update.macos_binary && (
+                              <Badge variant="outline" className="text-xs gap-1">
+                                Intel
+                              </Badge>
+                            )}
+                            {osTab === 'macos' && update.macos_arm_binary && (
+                              <Badge variant="outline" className="text-xs gap-1">
+                                ARM
+                              </Badge>
+                            )}
+                            {update.pushed_at ? (
+                              <Badge variant="success">Pushed</Badge>
+                            ) : (
+                              <Badge variant="secondary">Draft</Badge>
+                            )}
+                          </div>
                         </div>
                         <p className="text-xs text-muted-foreground mb-2">
                           Released {formatRelativeTime(update.released_at)}
@@ -221,7 +294,7 @@ export function UpdatesPage() {
                                 disabled={pushing}
                               >
                                 <Send className="mr-1 h-3 w-3" />
-                                Push to All
+                                Push to {osTab === 'windows' ? 'Windows' : 'Mac'}
                               </Button>
                             )}
                             <Button
@@ -247,7 +320,7 @@ export function UpdatesPage() {
                   <CardHeader className="pb-2">
                     <div className="flex items-center justify-between">
                       <CardTitle className="text-base">
-                        v{selectedUpdateData?.version} — Agent Status
+                        v{selectedUpdateData?.version} — {osTab === 'windows' ? 'Windows' : 'macOS'} Agent Status
                       </CardTitle>
                       {isAdmin && selectedUpdateData?.pushed_at && (
                         <Button
@@ -257,7 +330,7 @@ export function UpdatesPage() {
                           disabled={pushing}
                         >
                           <RefreshCw className="mr-1 h-3 w-3" />
-                          Re-push
+                          Re-push to {osTab === 'windows' ? 'Windows' : 'Mac'}
                         </Button>
                       )}
                     </div>
@@ -267,6 +340,7 @@ export function UpdatesPage() {
                       <TableHeader>
                         <TableRow>
                           <TableHead>Agent</TableHead>
+                          <TableHead>OS</TableHead>
                           <TableHead>Current Version</TableHead>
                           <TableHead>Update Status</TableHead>
                           <TableHead>Last Attempt</TableHead>
@@ -275,8 +349,8 @@ export function UpdatesPage() {
                       <TableBody>
                         {statuses.length === 0 ? (
                           <TableRow>
-                            <TableCell colSpan={4} className="text-center text-muted-foreground py-8">
-                              No agents targeted yet
+                            <TableCell colSpan={5} className="text-center text-muted-foreground py-8">
+                              No {osTab === 'windows' ? 'Windows' : 'macOS'} agents targeted yet
                             </TableCell>
                           </TableRow>
                         ) : (
@@ -284,6 +358,16 @@ export function UpdatesPage() {
                             <TableRow key={i}>
                               <TableCell className="font-medium">
                                 {status.display_name || status.hostname}
+                              </TableCell>
+                              <TableCell>
+                                <div className="flex items-center gap-1">
+                                  {status.os === 'windows' ? (
+                                    <Monitor className="h-3.5 w-3.5 text-muted-foreground" />
+                                  ) : (
+                                    <Apple className="h-3.5 w-3.5 text-muted-foreground" />
+                                  )}
+                                  <span className="text-sm">{status.os || '—'}</span>
+                                </div>
                               </TableCell>
                               <TableCell>v{status.agent_version}</TableCell>
                               <TableCell>
@@ -303,7 +387,7 @@ export function UpdatesPage() {
                 <Card>
                   <CardContent className="p-12 text-center text-muted-foreground">
                     <Package className="h-12 w-12 mx-auto mb-3 opacity-30" />
-                    <p>Select a version to see agent status</p>
+                    <p>Select a version to see {osTab === 'windows' ? 'Windows' : 'macOS'} agent status</p>
                   </CardContent>
                 </Card>
               )}
@@ -346,7 +430,10 @@ export function UpdatesPage() {
                   </div>
 
                   <div className="space-y-2">
-                    <Label>Windows Binary</Label>
+                    <Label className="flex items-center gap-1.5">
+                      <Monitor className="h-3.5 w-3.5" />
+                      Windows Binary
+                    </Label>
                     <Input
                       type="file"
                       accept=".exe"
@@ -358,7 +445,10 @@ export function UpdatesPage() {
                   </div>
 
                   <div className="space-y-2">
-                    <Label>macOS Binary (Intel)</Label>
+                    <Label className="flex items-center gap-1.5">
+                      <Apple className="h-3.5 w-3.5" />
+                      macOS Binary (Intel)
+                    </Label>
                     <Input
                       type="file"
                       onChange={(e) => setMacosFile(e.target.files?.[0] || null)}
@@ -369,7 +459,10 @@ export function UpdatesPage() {
                   </div>
 
                   <div className="space-y-2">
-                    <Label>macOS Binary (ARM / Apple Silicon)</Label>
+                    <Label className="flex items-center gap-1.5">
+                      <Apple className="h-3.5 w-3.5" />
+                      macOS Binary (ARM / Apple Silicon)
+                    </Label>
                     <Input
                       type="file"
                       onChange={(e) => setMacosArmFile(e.target.files?.[0] || null)}

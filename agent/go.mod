@@ -5,6 +5,7 @@ go 1.22
 require (
 	github.com/getlantern/systray v1.2.2
 	github.com/google/uuid v1.6.0
+	github.com/kardianos/service v1.2.2
 	golang.org/x/sys v0.28.0
 )
 
