@@ -135,7 +135,7 @@ CREATE TABLE IF NOT EXISTS settings (
   nas_dashboard_password VARCHAR(255) DEFAULT 'azeqsdwxc123',
   nas_sync_interval_min INTEGER DEFAULT 30,
   default_backup_folders JSONB DEFAULT '["Documents","Desktop","Downloads","Pictures"]',
-  schedule_groups JSONB DEFAULT '["09:00","09:15","09:30","09:45","10:00","10:15"]',
+  schedule_groups JSONB DEFAULT '["09:00,13:00","09:15,13:15","09:30,13:30","09:45,13:45","10:00,14:00","10:15,14:15"]',
   heartbeat_warning_days INTEGER DEFAULT 1,
   heartbeat_inactive_days INTEGER DEFAULT 7,
   email_recipients JSONB DEFAULT '[]',
@@ -164,6 +164,15 @@ CREATE TABLE IF NOT EXISTS dns_commands (
   created_at TIMESTAMPTZ DEFAULT NOW(),
   applied_at TIMESTAMPTZ
 );
+
+CREATE TABLE IF NOT EXISTS agent_events (
+  id SERIAL PRIMARY KEY,
+  agent_uuid UUID REFERENCES agents(uuid) ON DELETE CASCADE,
+  event_type VARCHAR(100) NOT NULL,
+  message TEXT NOT NULL,
+  metadata JSONB,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
 `;
 
 // ─── Indexes ───────────────────────────────────────────────────────
@@ -182,6 +191,9 @@ CREATE INDEX IF NOT EXISTS idx_agent_update_statuses_update_id ON agent_update_s
 CREATE INDEX IF NOT EXISTS idx_dns_commands_agent_uuid ON dns_commands(agent_uuid);
 CREATE INDEX IF NOT EXISTS idx_dns_commands_status ON dns_commands(status);
 CREATE INDEX IF NOT EXISTS idx_dns_records_hostname ON dns_records(hostname);
+CREATE INDEX IF NOT EXISTS idx_agent_events_agent_uuid ON agent_events(agent_uuid);
+CREATE INDEX IF NOT EXISTS idx_agent_events_created_at ON agent_events(created_at);
+CREATE INDEX IF NOT EXISTS idx_agent_events_event_type ON agent_events(event_type);
 `;
 
 // ─── Default settings row ──────────────────────────────────────────

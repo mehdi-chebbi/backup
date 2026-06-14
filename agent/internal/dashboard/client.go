@@ -123,6 +123,7 @@ type HeartbeatPayload struct {
         LastBackup       string `json:"last_backup,omitempty"`
         AgentVersion     string `json:"agent_version"`
         OS               string `json:"os,omitempty"`
+        Arch             string `json:"arch,omitempty"`
         OSVersion        string `json:"os_version,omitempty"`
         PCName           string `json:"pc_name,omitempty"`
         Username         string `json:"username,omitempty"`
@@ -290,6 +291,27 @@ func (c *Client) SendDnsCommandResult(uuid string, results []DnsCommandResultPay
                 "results": results,
         }, &resp); err != nil {
                 return fmt.Errorf("send dns command result: %w", err)
+        }
+        return nil
+}
+
+// ─── Agent Event ───────────────────────────────────────────────────
+
+// EventPayload is sent for any agent activity worth logging.
+type EventPayload struct {
+        UUID      string                 `json:"uuid"`
+        EventType string                 `json:"event_type"`
+        Message   string                 `json:"message"`
+        Metadata  map[string]interface{} `json:"metadata,omitempty"`
+}
+
+// SendEvent logs an agent event to the dashboard.
+func (c *Client) SendEvent(payload EventPayload) error {
+        var resp struct {
+                Success bool `json:"success"`
+        }
+        if err := c.doPost("/api/agent/event", payload, &resp); err != nil {
+                return fmt.Errorf("send event: %w", err)
         }
         return nil
 }

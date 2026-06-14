@@ -113,6 +113,7 @@ router.post('/', requireAdmin, upload.fields([
 router.post('/:id/push-all', requireAdmin, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
+    const { os: targetOs } = req.body;
 
     const update = await queryOne<{ id: number }>(
       'SELECT id FROM agent_updates WHERE id = $1',
@@ -130,9 +131,18 @@ router.post('/:id/push-all', requireAdmin, async (req: Request, res: Response) =
       [id, req.user!.id]
     );
 
-    // Create update statuses for all approved agents
+    // Build OS filter for agents
+    let osFilter = '';
+    const osParams: string[] = [];
+    if (targetOs === 'windows') {
+      osFilter = " AND os = 'windows'";
+    } else if (targetOs === 'macos') {
+      osFilter = " AND os IN ('macos', 'darwin')";
+    }
+
+    // Create update statuses for approved agents matching the target OS
     const agents = await queryAll<{ uuid: string }>(
-      "SELECT uuid FROM agents WHERE status = 'approved'"
+      `SELECT uuid FROM agents WHERE status = 'approved'${osFilter}`
     );
 
     for (const agent of agents) {
@@ -213,6 +223,14 @@ router.post('/:id/push-selected', requireAdmin, async (req: Request, res: Respon
 router.get('/:id/status', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
+    const targetOs = req.query.os as string | undefined;
+
+    let osFilter = '';
+    if (targetOs === 'windows') {
+      osFilter = " AND a.os = 'windows'";
+    } else if (targetOs === 'macos') {
+      osFilter = " AND a.os IN ('macos', 'darwin')";
+    }
 
     const statuses = await queryAll<{
       agent_uuid: string;
@@ -223,11 +241,12 @@ router.get('/:id/status', async (req: Request, res: Response) => {
       display_name: string;
       hostname: string;
       agent_version: string;
+      os: string;
     }>(
-      `SELECT aus.*, a.display_name, a.hostname, a.agent_version
+      `SELECT aus.*, a.display_name, a.hostname, a.agent_version, a.os
        FROM agent_update_statuses aus
        JOIN agents a ON a.uuid = aus.agent_uuid
-       WHERE aus.update_id = $1
+       WHERE aus.update_id = $1${osFilter}
        ORDER BY aus.status, a.display_name`,
       [id]
     );

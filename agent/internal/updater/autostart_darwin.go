@@ -3,15 +3,21 @@
 package updater
 
 import (
-	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
+        "fmt"
+        "io"
+        "os"
+        "os/exec"
+        "path/filepath"
+        "strings"
 
-	"backup-agent/internal/logger"
+        "backup-agent/internal/logger"
 )
 
+const installBinPath = "/usr/local/bin/backup-agent"
+const daemonPlistPath = "/Library/LaunchDaemons/com.nas-backup.agent.plist"
+
 // LaunchDaemon plist template — runs as root, so the agent can write /etc/hosts
+// and access all user files for backup (requires Full Disk Access).
 const launchDaemonPlist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -23,94 +29,208 @@ const launchDaemonPlist = `<?xml version="1.0" encoding="UTF-8"?>
         <string>%s</string>
         <string>--quiet</string>
     </array>
+    <key>UserName</key>
+    <string>root</string>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
     <true/>
     <key>StandardOutPath</key>
-    <string>/usr/local/var/log/backup-agent-launchd.log</string>
+    <string>/Library/Logs/backup-agent/agent.log</string>
     <key>StandardErrorPath</key>
-    <string>/usr/local/var/log/backup-agent-launchd.err</string>
+    <string>/Library/Logs/backup-agent/agent-error.log</string>
 </dict>
 </plist>`
 
-const daemonPlistPath = "/Library/LaunchDaemons/com.nas-backup.agent.plist"
-
-func installPlatformAutoStart(exePath string) error {
-	plistContent := fmt.Sprintf(launchDaemonPlist, exePath)
-
-	// Write plist to a temp file first
-	tmpFile, err := os.CreateTemp("", "com.nas-backup.agent.plist")
-	if err != nil {
-		return fmt.Errorf("create temp plist: %w", err)
-	}
-	defer os.Remove(tmpFile.Name())
-
-	if _, err := tmpFile.WriteString(plistContent); err != nil {
-		tmpFile.Close()
-		return fmt.Errorf("write temp plist: %w", err)
-	}
-	tmpFile.Close()
-
-	// Copy to /Library/LaunchDaemons (requires sudo)
-	// First try: direct write (if we're already root)
-	if os.Getuid() == 0 {
-		if err := os.WriteFile(daemonPlistPath, []byte(plistContent), 0644); err != nil {
-			return fmt.Errorf("write daemon plist: %w", err)
-		}
-	} else {
-		// Use osascript to prompt for admin credentials and copy the file
-		// This avoids requiring the user to manually run sudo
-		cpCmd := exec.Command("osascript", "-e",
-			fmt.Sprintf(`do shell script "cp %s %s && chmod 644 %s" with administrator privileges`,
-				tmpFile.Name(), daemonPlistPath, daemonPlistPath))
-		if output, err := cpCmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("install daemon plist (needs admin): %w — %s", err, string(output))
-		}
-	}
-
-	// Load the daemon
-	loadCmd := exec.Command("launchctl", "load", daemonPlistPath)
-	if output, err := loadCmd.CombinedOutput(); err != nil {
-		logger.Warn("launchctl load failed (may already be loaded): %v — %s", err, string(output))
-	}
-
-	// Also remove any old LaunchAgent plist (migration from previous version)
-	homeDir, _ := os.UserHomeDir()
-	if homeDir != "" {
-		oldPlist := filepath.Join(homeDir, "Library", "LaunchAgents", "com.nas-backup.agent.plist")
-		if _, err := os.Stat(oldPlist); err == nil {
-			// Unload old agent
-			exec.Command("launchctl", "unload", oldPlist).CombinedOutput()
-			os.Remove(oldPlist)
-			logger.Info("Removed old LaunchAgent plist (migrated to LaunchDaemon)")
-		}
-	}
-
-	logger.Info("Auto-start registered as macOS LaunchDaemon (root) ✅")
-	return nil
+// IsInstalled checks if the LaunchDaemon plist exists on disk.
+func IsInstalled() bool {
+        _, err := os.Stat(daemonPlistPath)
+        return err == nil
 }
 
-func uninstallPlatformAutoStart() error {
-	// Unload the daemon
-	unloadCmd := exec.Command("launchctl", "unload", daemonPlistPath)
-	if output, err := unloadCmd.CombinedOutput(); err != nil {
-		logger.Warn("launchctl unload failed: %v — %s", err, string(output))
-	}
+// IsRunningFromInstallDir checks if the binary is running from /usr/local/bin/.
+func IsRunningFromInstallDir() bool {
+        exe, _ := os.Executable()
+        return filepath.Dir(exe) == "/usr/local/bin"
+}
 
-	// Remove the plist
-	if os.Getuid() == 0 {
-		if err := os.Remove(daemonPlistPath); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("remove daemon plist: %w", err)
-		}
-	} else {
-		rmCmd := exec.Command("osascript", "-e",
-			fmt.Sprintf(`do shell script "rm -f %s" with administrator privileges`, daemonPlistPath))
-		if output, err := rmCmd.CombinedOutput(); err != nil {
-			logger.Warn("Failed to remove daemon plist (needs admin): %v — %s", err, string(output))
-		}
-	}
+// SelfInstall is a no-op on macOS — use --install instead.
+func SelfInstall() (bool, error) {
+        return false, nil
+}
 
-	logger.Info("Auto-start removed from macOS LaunchDaemons ✅")
-	return nil
+// GetInstallDir returns the config directory on macOS.
+func GetInstallDir() string {
+        return "/usr/local/etc/backup-agent"
+}
+
+// GetInstallExePath returns the installed binary path on macOS.
+func GetInstallExePath() string {
+        return installBinPath
+}
+
+// InstallService installs the agent as a LaunchDaemon on macOS.
+// Must be run as root (via sudo).
+func InstallService() error {
+        if os.Getuid() != 0 {
+                return fmt.Errorf("must run as root — re-run with sudo")
+        }
+        return InstallAutoStart(installBinPath)
+}
+
+// UninstallService removes the LaunchDaemon on macOS.
+// Must be run as root (via sudo).
+func UninstallService() error {
+        if os.Getuid() != 0 {
+                return fmt.Errorf("must run as root — re-run with sudo")
+        }
+        return UninstallAutoStart()
+}
+
+// RestartService restarts the agent via launchctl.
+func RestartService() error {
+        // Unload then reload
+        _ = exec.Command("launchctl", "bootout", "system", daemonPlistPath).Run()
+        cmd := exec.Command("launchctl", "bootstrap", "system", daemonPlistPath)
+        if output, err := cmd.CombinedOutput(); err != nil {
+                // Fallback to legacy unload/load
+                _ = exec.Command("launchctl", "unload", "-w", daemonPlistPath).Run()
+                cmd2 := exec.Command("launchctl", "load", "-w", daemonPlistPath)
+                if output2, err2 := cmd2.CombinedOutput(); err2 != nil {
+                        return fmt.Errorf("restart failed: %s / %s", string(output), string(output2))
+                }
+        }
+        logger.Info("Service restarted via launchctl")
+        return nil
+}
+
+// IsRelaunchExit returns false on macOS (no relaunch logic).
+func IsRelaunchExit(err error) bool {
+        return false
+}
+
+// OpenFullDiskAccessPane opens the macOS Full Disk Access settings pane
+// so the user can grant the agent permission to read their files.
+func OpenFullDiskAccessPane() {
+        exec.Command("open", "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles").Run()
+}
+
+// InstallAutoStart copies the binary, writes the LaunchDaemon plist,
+// creates the log directory, and bootstraps the daemon via launchctl.
+func InstallAutoStart(exePath string) error {
+        // 1. Copy binary to permanent location
+        currentExe, err := os.Executable()
+        if err != nil {
+                return fmt.Errorf("get current exe path: %w", err)
+        }
+
+        // Resolve symlinks
+        currentExe, err = filepath.EvalSymlinks(currentExe)
+        if err != nil {
+                return fmt.Errorf("resolve exe symlink: %w", err)
+        }
+
+        if currentExe != installBinPath {
+                if err := copyFile(currentExe, installBinPath); err != nil {
+                        return fmt.Errorf("copy binary to %s: %w", installBinPath, err)
+                }
+                if err := os.Chmod(installBinPath, 0755); err != nil {
+                        return fmt.Errorf("chmod binary: %w", err)
+                }
+                logger.Info("Copied binary to %s", installBinPath)
+        }
+
+        // 2. Create log directory
+        if err := os.MkdirAll("/Library/Logs/backup-agent", 0755); err != nil {
+                return fmt.Errorf("create log directory: %w", err)
+        }
+
+        // 3. Create config directory
+        if err := os.MkdirAll(GetInstallDir(), 0755); err != nil {
+                return fmt.Errorf("create config directory: %w", err)
+        }
+
+        // 4. Write the plist
+        plistContent := fmt.Sprintf(launchDaemonPlist, installBinPath)
+        if err := os.WriteFile(daemonPlistPath, []byte(plistContent), 0644); err != nil {
+                return fmt.Errorf("write daemon plist: %w", err)
+        }
+
+        // 5. Fix ownership — LaunchDaemons must be root:wheel 644
+        if err := os.Chown(daemonPlistPath, 0, 0); err != nil {
+                return fmt.Errorf("chown daemon plist: %w", err)
+        }
+
+        // 6. Bootstrap the daemon (new API, fall back to legacy)
+        cmd := exec.Command("launchctl", "bootstrap", "system", daemonPlistPath)
+        if output, err := cmd.CombinedOutput(); err != nil {
+                // Fallback to legacy load for older macOS
+                cmd2 := exec.Command("launchctl", "load", "-w", daemonPlistPath)
+                if output2, err2 := cmd2.CombinedOutput(); err2 != nil {
+                        // If "already loaded" that's fine
+                        if !isAlreadyLoaded(string(output)) && !isAlreadyLoaded(string(output2)) {
+                                return fmt.Errorf("launchctl failed: %s / %s", string(output), string(output2))
+                        }
+                }
+        }
+
+        logger.Info("Auto-start registered as macOS LaunchDaemon (root) ✅")
+        return nil
+}
+
+// UninstallAutoStart stops and removes the LaunchDaemon.
+func UninstallAutoStart() error {
+        // Stop the daemon — try new API first, fall back to legacy
+        bootoutCmd := exec.Command("launchctl", "bootout", "system", daemonPlistPath)
+        if output, err := bootoutCmd.CombinedOutput(); err != nil {
+                // Fallback to legacy unload
+                unloadCmd := exec.Command("launchctl", "unload", "-w", daemonPlistPath)
+                if output2, err2 := unloadCmd.CombinedOutput(); err2 != nil {
+                        logger.Warn("launchctl unload failed (may not be loaded): %v — %s / %s", err, string(output), string(output2))
+                }
+        }
+
+        // Remove the plist
+        if err := os.Remove(daemonPlistPath); err != nil && !os.IsNotExist(err) {
+                return fmt.Errorf("remove daemon plist: %w", err)
+        }
+
+        // Remove the binary
+        if err := os.Remove(installBinPath); err != nil && !os.IsNotExist(err) {
+                logger.Warn("Failed to remove binary: %v", err)
+        }
+
+        logger.Info("Auto-start removed from macOS LaunchDaemons ✅")
+        return nil
+}
+
+// copyFile copies a file from src to dst.
+func copyFile(src, dst string) error {
+        srcFile, err := os.Open(src)
+        if err != nil {
+                return err
+        }
+        defer srcFile.Close()
+
+        // Create parent directory
+        if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+                return err
+        }
+
+        dstFile, err := os.Create(dst)
+        if err != nil {
+                return err
+        }
+        defer dstFile.Close()
+
+        if _, err := io.Copy(dstFile, srcFile); err != nil {
+                return err
+        }
+
+        return dstFile.Sync()
+}
+
+// isAlreadyLoaded checks if the launchctl output indicates the service is already loaded.
+func isAlreadyLoaded(output string) bool {
+        return strings.Contains(output, "already loaded") || strings.Contains(output, "service already loaded")
 }

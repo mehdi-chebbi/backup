@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nas-backup
+  labels:
+    app.kubernetes.io/name: nas-backup
+    app.kubernetes.io/part-of: nas-backup-system

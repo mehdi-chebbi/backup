@@ -116,6 +116,12 @@ router.get('/:uuid', async (req: Request, res: Response) => {
       [uuid]
     );
 
+    // Get recent agent events (activity timeline)
+    const events = await queryAll(
+      'SELECT * FROM agent_events WHERE agent_uuid = $1 ORDER BY created_at DESC LIMIT 100',
+      [uuid]
+    );
+
     // Get backup history chart data (last 30 days)
     const backupHistory = await queryAll<{
       date: string;
@@ -141,6 +147,10 @@ router.get('/:uuid', async (req: Request, res: Response) => {
       logs: logs.map(l => ({
         ...l,
         errors_json: parseJsonField(l.errors_json),
+      })),
+      events: events.map(e => ({
+        ...e,
+        metadata: parseJsonField(e.metadata),
       })),
       backupHistory: backupHistory.map(h => ({
         date: h.date,
@@ -199,7 +209,7 @@ router.post('/:uuid/approve', requireAdmin, async (req: Request, res: Response) 
       const settings = await queryOne<{ schedule_groups: string }>(
         "SELECT schedule_groups FROM settings WHERE id = 'main'"
       );
-      const groups: string[] = parseJsonField<string[]>(settings?.schedule_groups) || ['09:00', '09:15', '09:30', '09:45', '10:00', '10:15'];
+      const groups: string[] = parseJsonField<string[]>(settings?.schedule_groups) || ['09:00,13:00', '09:15,13:15', '09:30,13:30', '09:45,13:45', '10:00,14:00', '10:15,14:15'];
       resolvedScheduleGroup = (maxGroup % groups.length) + 1;
     }
 
@@ -271,7 +281,7 @@ router.post('/approve-all', requireAdmin, async (req: Request, res: Response) =>
       const settings = await queryOne<{ schedule_groups: string }>(
         "SELECT schedule_groups FROM settings WHERE id = 'main'"
       );
-      const groups: string[] = parseJsonField<string[]>(settings?.schedule_groups) || ['09:00', '09:15', '09:30', '09:45', '10:00', '10:15'];
+      const groups: string[] = parseJsonField<string[]>(settings?.schedule_groups) || ['09:00,13:00', '09:15,13:15', '09:30,13:30', '09:45,13:45', '10:00,14:00', '10:15,14:15'];
       const scheduleGroup = (maxGroup + approved) % groups.length + 1;
 
       await query(

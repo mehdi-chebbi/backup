@@ -1,12 +1,23 @@
 #!/bin/bash
 # Build script for NAS Backup Agent
-# Produces Windows executable with UAC manifest (auto-elevation)
+# Produces Windows executable with asInvoker manifest (UAC only on install)
+#
+# Usage:
+#   ./build.sh 8.0
+#   ./build.sh
+#
+# After building, copy backup-agent.exe to employee PC.
+# First double-click triggers UAC prompt → installs as Windows Service.
 
 set -e
 
 VERSION=${1:-"1.0.0"}
 AGENT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BUILD_DIR="$AGENT_DIR/build"
+
+# Dashboard URL and NAS URL are injected via ldflags
+DASHBOARD_URL=${DASHBOARD_URL:-"http://10.1.60.200:3001"}
+NAS_URL=${NAS_URL:-"http://10.1.60.200:8080"}
 
 echo "Building NAS Backup Agent v$VERSION..."
 
@@ -28,8 +39,9 @@ cd "$AGENT_DIR/cmd/agent"
 rsrc -manifest backup-agent.manifest -o rsrc.syso
 
 # Build Windows binary with embedded manifest
+# -H windowsgui: no console window (service + tray don't need it)
 GOOS=windows GOARCH=amd64 go build \
-    -ldflags="-H windowsgui -s -w -X backup-agent/internal/config.AgentVersion=$VERSION" \
+    -ldflags="-H windowsgui -s -w -X backup-agent/internal/config.AgentVersion=$VERSION -X backup-agent/internal/config.DefaultDashboardURL=$DASHBOARD_URL -X backup-agent/internal/config.NASURL=$NAS_URL" \
     -o "$BUILD_DIR/backup-agent.exe" \
     ./cmd/agent
 
@@ -64,5 +76,5 @@ echo "════════════════════════�
 echo ""
 ls -lh "$BUILD_DIR/"
 echo ""
-echo "Windows:  Double-click backup-agent.exe → UAC prompt → auto-installs"
-echo "macOS:    sudo ./backup-agent-macos --install --dashboard http://YOUR_SERVER:3001"
+echo "Windows:  Double-click backup-agent.exe → UAC prompt → installs as service"
+echo "macOS:    sudo ./backup-agent-macos install"

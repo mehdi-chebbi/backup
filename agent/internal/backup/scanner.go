@@ -89,10 +89,18 @@ func ResolveBackupFolders(folderNames []string, username string) []string {
                         resolved = append(resolved, resolveWindowsFolder(name, username))
                 } else {
                         // macOS / Linux: resolve from home directory
-                        home, err := os.UserHomeDir()
-                        if err != nil {
-                                logger.Warn("Could not resolve home dir for folder %s: %v", name, err)
-                                continue
+                        var home string
+                        if runtime.GOOS == "darwin" && username != "" {
+                                // macOS: use dscl to resolve home directory
+                                // (more reliable — users can relocate their home folder)
+                                home = resolveDarwinHomeDir(username)
+                        } else {
+                                var err error
+                                home, err = os.UserHomeDir()
+                                if err != nil {
+                                        logger.Warn("Could not resolve home dir for folder %s: %v", name, err)
+                                        continue
+                                }
                         }
                         resolved = append(resolved, filepath.Join(home, name))
                 }
