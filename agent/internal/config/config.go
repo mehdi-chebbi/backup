@@ -9,17 +9,20 @@ import (
 )
 
 // AgentVersion is the current version of the agent binary.
-const AgentVersion = "1.0.0"
+// Overridden at build time via: -ldflags "-X config.AgentVersion=X.Y.Z"
+var AgentVersion = "1.0.0"
 
-// Hardcoded NAS credentials (single shared account for all agents).
-const (
+// NAS credentials (single shared account for all agents).
+// NASURL is overridden at build time via: -ldflags "-X config.NASURL=http://..."
+var (
         NASUser     = "mehdi"
         NASPassword = "azeqsdwxc123"
         NASURL      = "http://10.1.60.200:8080"
 )
 
 // DefaultDashboardURL is the default dashboard API endpoint.
-const DefaultDashboardURL = "http://10.1.60.200:3000"
+// Overridden at build time via: -ldflags "-X config.DefaultDashboardURL=http://..."
+var DefaultDashboardURL = "http://10.1.60.200:3000"
 
 // Config is the agent's local configuration, persisted to disk.
 type Config struct {
@@ -35,6 +38,7 @@ type Config struct {
         BackupFolder  string `json:"backup_folder,omitempty"`
         FirstBackup   bool     `json:"first_backup,omitempty"` // true until first backup completes
         BackupFolders []string `json:"backup_folders,omitempty"` // folders to back up (from dashboard)
+        Username      string   `json:"username,omitempty"` // saved during install for service (which runs as SYSTEM)
 }
 
 // IsFirstBackup returns true if the agent hasn't completed its first backup yet.
@@ -92,7 +96,8 @@ func Load() (*Config, error) {
         return &cfg, nil
 }
 
-// Save writes the config to disk, creating the directory if needed.
+// Save writes the config to disk atomically (write to .tmp, then rename).
+// This prevents corruption if the PC crashes or loses power during write.
 func (c *Config) Save() error {
         paths := GetPaths()
 
@@ -105,8 +110,16 @@ func (c *Config) Save() error {
                 return fmt.Errorf("marshal config: %w", err)
         }
 
-        if err := os.WriteFile(paths.ConfigFile, data, 0644); err != nil {
-                return fmt.Errorf("write config: %w", err)
+        // Write to temp file first, then rename atomically
+        tmpFile := paths.ConfigFile + ".tmp"
+        if err := os.WriteFile(tmpFile, data, 0644); err != nil {
+                return fmt.Errorf("write temp config: %w", err)
+        }
+
+        // Rename is atomic on the same volume
+        if err := os.Rename(tmpFile, paths.ConfigFile); err != nil {
+                os.Remove(tmpFile) //nolint:errcheck
+                return fmt.Errorf("rename config file: %w", err)
         }
 
         return nil
