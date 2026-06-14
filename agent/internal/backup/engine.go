@@ -18,6 +18,7 @@ type BackupResult struct {
         StartedAt      time.Time
         FinishedAt     time.Time
         Status         string // "completed", "partial", "failed"
+        FatalError     string // Root cause when status is "failed" (e.g. "NAS login failed: 401 Unauthorized")
         FilesScanned   int
         FilesUploaded  int
         FilesSkipped   int
@@ -71,6 +72,15 @@ func (e *Engine) Run(forced bool) *BackupResult {
         result.FilesScanned = len(scanResult.Files)
         result.FilesLocked = scanResult.LockedFiles
 
+        // Prune state entries for files that no longer exist on disk
+        existingPaths := make(map[string]bool, len(scanResult.Files))
+        for _, f := range scanResult.Files {
+                existingPaths[f.RelPath] = true
+        }
+        if pruned := e.state.PruneMissing(existingPaths); pruned > 0 {
+                e.log(result, "Pruned %d deleted files from state", pruned)
+        }
+
         if len(scanResult.Files) == 0 {
                 e.log(result, "No files found — nothing to back up")
                 result.Status = "completed"
@@ -118,6 +128,7 @@ func (e *Engine) Run(forced bool) *BackupResult {
         if err := e.nasClient.Login(); err != nil {
                 e.log(result, "FATAL: NAS login failed: %v", err)
                 result.Status = "failed"
+                result.FatalError = fmt.Sprintf("NAS login failed: %v", err)
                 result.FinishedAt = time.Now()
                 e.reportToDashboard(result)
                 return result
@@ -155,6 +166,7 @@ func (e *Engine) Run(forced bool) *BackupResult {
         result.FinishedAt = time.Now()
         if result.FilesUploaded == 0 && len(toUpload) > 0 {
                 result.Status = "failed"
+                result.FatalError = fmt.Sprintf("All %d file uploads failed", len(toUpload))
         } else if len(result.Errors) > 0 {
                 result.Status = "partial"
         } else {

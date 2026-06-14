@@ -156,7 +156,17 @@ export interface AgentDetail {
   agent: Agent;
   alerts: Alert[];
   logs: BackupLog[];
+  events: AgentEvent[];
   backupHistory: Array<{ date: string; bytes: number; files: number }>;
+}
+
+export interface AgentEvent {
+  id: number;
+  agent_uuid: string;
+  event_type: string;
+  message: string;
+  metadata: Record<string, unknown> | null;
+  created_at: string;
 }
 
 export interface Alert {
@@ -276,6 +286,7 @@ export interface UpdateStatus {
   display_name: string;
   hostname: string;
   agent_version: string;
+  os?: string;
 }
 
 export const updatesApi = {
@@ -290,14 +301,18 @@ export const updatesApi = {
       if (!res.ok) return res.json().then(d => { throw new Error(d.error || 'Upload failed'); });
       return res.json();
     }),
-  pushAll: (id: number) =>
-    request<{ success: boolean; agentsNotified: number }>(`/updates/${id}/push-all`, { method: 'POST' }),
+  pushAll: (id: number, os?: string) =>
+    request<{ success: boolean; agentsNotified: number }>(`/updates/${id}/push-all`, {
+      method: 'POST',
+      body: JSON.stringify(os ? { os } : {}),
+    }),
   pushSelected: (id: number, agentUuids: string[]) =>
     request<{ success: boolean; agentsNotified: number }>(`/updates/${id}/push-selected`, {
       method: 'POST',
       body: JSON.stringify({ agent_uuids: agentUuids }),
     }),
-  getStatus: (id: number) => request<UpdateStatus[]>(`/updates/${id}/status`),
+  getStatus: (id: number, os?: string) =>
+    request<UpdateStatus[]>(`/updates/${id}/status${os ? '?os=' + os : ''}`),
   delete: (id: number) =>
     request<{ success: boolean }>(`/updates/${id}`, { method: 'DELETE' }),
 };

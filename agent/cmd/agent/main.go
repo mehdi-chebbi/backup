@@ -4,6 +4,7 @@ import (
         "flag"
         "fmt"
         "os"
+        "runtime"
         "strings"
         "sync"
         "time"
@@ -12,12 +13,15 @@ import (
         "backup-agent/internal/config"
         "backup-agent/internal/dashboard"
         "backup-agent/internal/dns"
+        "backup-agent/internal/ipc"
         "backup-agent/internal/logger"
         "backup-agent/internal/network"
         "backup-agent/internal/nas"
         "backup-agent/internal/sysinfo"
         "backup-agent/internal/tray"
         "backup-agent/internal/updater"
+
+        "github.com/kardianos/service"
 
         "github.com/google/uuid"
 )
@@ -62,76 +66,179 @@ func (s *agentState) SetBackupRunning(running bool) {
 }
 
 func main() {
-        install := flag.Bool("install", false, "Install agent (set auto-start, register with dashboard)")
-        uninstall := flag.Bool("uninstall", false, "Uninstall agent (remove auto-start)")
-        quiet := flag.Bool("quiet", false, "Run quietly (no console window, used by auto-start)")
-        noTray := flag.Bool("no-tray", false, "Run without system tray icon")
-        dashboardURL := flag.String("dashboard", "", "Dashboard API URL")
-        nasURL := flag.String("nas", "", "NAS URL for connectivity checks")
+        trayFlag := flag.Bool("tray", false, "Run as tray helper (connects to service via status file)")
+        quietFlag := flag.Bool("quiet", false, "Suppress console output (used by LaunchDaemon/systemd)")
         flag.Parse()
 
-        // ─── Uninstall mode ─────────────────────────────────────────
-        if *uninstall {
-                if err := updater.UninstallAutoStart(); err != nil {
-                        fmt.Fprintf(os.Stderr, "Uninstall failed: %v\n", err)
-                        os.Exit(1)
-                }
-                fmt.Println("Agent uninstalled successfully")
+        // ─── Quiet mode: suppress stdout ──────────────────────────────
+        if *quietFlag {
+                os.Stdout, _ = os.Open(os.DevNull)
+        }
+
+        // ─── Tray mode: just show tray icon, poll status file ──────────
+        if *trayFlag {
+                tray.RunTrayMode()
                 return
         }
 
+        // ─── Subcommand handling ───────────────────────────────────────
+        args := flag.Args()
+        if len(args) > 0 {
+                switch args[0] {
+                case "install":
+                        ensureElevated()
+                        // Save the current username to config before installing.
+                        // The service runs as SYSTEM/root, so it won't know the real username.
+                        saveUsernameToConfig()
+                        if err := updater.InstallService(); err != nil {
+                                if updater.IsRelaunchExit(err) {
+                                        os.Exit(0)
+                                }
+                                fmt.Fprintf(os.Stderr, "Install failed: %v\n", err)
+                                os.Exit(1)
+                        }
+                        fmt.Println("NAS Backup Agent installed and started successfully!")
+                        if runtime.GOOS == "darwin" {
+                                fmt.Println("")
+                                fmt.Println("⚠️  IMPORTANT: Grant Full Disk Access")
+                                fmt.Println("   System Settings → Privacy & Security → Full Disk Access")
+                                fmt.Println("   Click + and add: /usr/local/bin/backup-agent")
+                                fmt.Println("")
+                                // Open the Full Disk Access pane automatically
+                                updater.OpenFullDiskAccessPane()
+                        }
+                        return
+
+                case "uninstall":
+                        ensureElevated()
+                        if err := updater.UninstallService(); err != nil {
+                                fmt.Fprintf(os.Stderr, "Uninstall failed: %v\n", err)
+                                os.Exit(1)
+                        }
+                        fmt.Println("NAS Backup Agent uninstalled successfully!")
+                        return
+
+                default:
+                        fmt.Fprintf(os.Stderr, "Unknown command: %s\nUsage: backup-agent [install|uninstall]\n", args[0])
+                        os.Exit(1)
+                }
+        }
+
+        // ─── Check if running as a Windows service ─────────────────────
+        if isWindowsService() {
+                runAsService()
+                return
+        }
+
+        // ─── Non-Windows: run agent directly (no service framework) ────
+        if runtime.GOOS != "windows" {
+                prg := &program{}
+                prg.exit = make(chan struct{})
+                prg.runAgent()
+                return
+        }
+
+        // ─── Running interactively (user double-clicked or ran from terminal) ──
+        // If the service is already installed, start tray mode.
+        // If not installed, install the service (triggers UAC).
+        if updater.IsInstalled() {
+                // Service is installed — just show the tray icon
+                tray.RunTrayMode()
+        } else {
+                // First run — install as service (will trigger UAC prompt)
+                fmt.Println("NAS Backup Agent is not installed. Installing as Windows service...")
+                ensureElevated()
+                saveUsernameToConfig()
+                if err := updater.InstallService(); err != nil {
+                        if updater.IsRelaunchExit(err) {
+                                os.Exit(0)
+                        }
+                        fmt.Fprintf(os.Stderr, "Install failed: %v\n", err)
+                        os.Exit(1)
+                }
+                fmt.Println("Installation complete! The agent is now running as a service.")
+        }
+}
+
+// ─── Service mode ──────────────────────────────────────────────────
+
+// runAsService runs the agent as a Windows Service using kardianos/service.
+func runAsService() {
+        prg := &program{}
+        s, err := newService(prg)
+        if err != nil {
+                fmt.Fprintf(os.Stderr, "Failed to create service: %v\n", err)
+                os.Exit(1)
+        }
+
+        if err := s.Run(); err != nil {
+                fmt.Fprintf(os.Stderr, "Service run failed: %v\n", err)
+                os.Exit(1)
+        }
+}
+
+// program implements service.Interface for kardianos/service.
+type program struct {
+        cfg        *config.Config
+        dashClient *dashboard.Client
+        detector   *network.Detector
+        state      *agentState
+        statusSrv  *ipc.StatusServer
+        exit       chan struct{}
+}
+
+func (p *program) Start(s service.Service) error {
+        p.exit = make(chan struct{})
+        go p.runAgent()
+        return nil
+}
+
+func (p *program) Stop(s service.Service) error {
+        select {
+        case <-p.exit:
+                // already closed
+        default:
+                close(p.exit)
+        }
+        return nil
+}
+
+// runAgent contains the main agent logic (runs in a goroutine when started as a service).
+func (p *program) runAgent() {
         // ─── Cleanup old binary from previous update ────────────────
         updater.CleanupOldBinary()
 
         // Initialize logger
         if err := logger.Init(); err != nil {
                 fmt.Fprintf(os.Stderr, "Failed to init logger: %v\n", err)
-                os.Exit(1)
+                return
         }
         defer logger.Close()
 
         logger.Info("═══════════════════════════════════════════")
-        logger.Info("  NAS Backup Agent v%s starting...", config.AgentVersion)
+        logger.Info("  NAS Backup Agent v%s starting (service mode)", config.AgentVersion)
         logger.Info("═══════════════════════════════════════════")
+
+        // Initialize status server (writes status.json for tray to read)
+        p.statusSrv = ipc.NewStatusServer(ipc.StatusFilePath())
+        p.statusSrv.SetVersion(config.AgentVersion)
+        p.statusSrv.SetStatus("offline")
 
         // Load or create config
         cfg, err := config.EnsureConfig()
         if err != nil {
                 logger.Error("Failed to load config: %v", err)
-                os.Exit(1)
+                return
         }
+        p.cfg = cfg
 
-        // ─── First-run setup: if no dashboard URL configured, ask for it ───
-        isFirstRun := cfg.DashboardURL == "" || cfg.UUID == ""
-
-        // Override URLs from command line if provided
-        urlChanged := false
-        if *dashboardURL != "" {
-                cfg.DashboardURL = *dashboardURL
-                urlChanged = true
-        } else if cfg.DashboardURL == "" {
+        // Override URLs from environment or defaults if not set
+        if cfg.DashboardURL == "" {
                 cfg.DashboardURL = config.DefaultDashboardURL
-                urlChanged = true
+                cfg.Save()
         }
-        if *nasURL != "" {
-                cfg.NASURL = *nasURL
-                urlChanged = true
-        } else if cfg.NASURL == "" {
+        if cfg.NASURL == "" {
                 cfg.NASURL = config.NASURL
-                urlChanged = true
-        }
-
-        // Auto-install on first run (double-click scenario)
-        if isFirstRun && !*install {
-                logger.Info("First run detected — auto-installing...")
-                if err := updater.InstallAutoStart(); err != nil {
-                        logger.Warn("Failed to install auto-start: %v", err)
-                } else {
-                        logger.Info("Auto-start installed — agent will start on boot")
-                }
-        }
-
-        if urlChanged {
                 cfg.Save()
         }
 
@@ -140,57 +247,53 @@ func main() {
                 newUUID := uuid.New().String()
                 if err := cfg.SetUUID(newUUID); err != nil {
                         logger.Error("Failed to save UUID: %v", err)
-                        os.Exit(1)
+                        return
                 }
                 logger.Info("Generated new UUID: %s", newUUID)
         }
 
+        // If running as SYSTEM, the username in config was saved during install.
+        // Use that for backup path resolution instead of the SYSTEM account name.
         logger.Info("UUID: %s", cfg.UUID)
         logger.Info("Dashboard: %s", cfg.DashboardURL)
         logger.Info("NAS: %s", cfg.NASURL)
 
-        // ─── Install mode ─────────────────────────────────────────
-        if *install {
-                logger.Info("Install mode — registering auto-start...")
-                if err := updater.InstallAutoStart(); err != nil {
-                        logger.Error("Failed to install auto-start: %v", err)
-                } else {
-                        logger.Info("Auto-start installed ✅ — agent will start on boot")
-                }
-                // Continue running after install (don't exit)
-        }
-
-        // ─── Quiet mode (suppress console on Windows) ──────────────
-        if *quiet {
-                // On Windows, the console is already attached.
-                // For true hidden console, the binary should be built with
-                // -ldflags="-H windowsgui" or use a .bat wrapper.
-                logger.Info("Running in quiet mode")
-        }
-
-        // ─── System tray ──────────────────────────────────────────
-        trayInstance := tray.NewTray()
-        if !*noTray {
-                go trayInstance.Run()
-        }
-
         // Gather system info
         sys := sysinfo.Collect(config.AgentVersion)
+
+        // Override the username with the one saved during install (if available)
+        // because the service runs as SYSTEM/root, os.Getenv returns "SYSTEM"/"root"
+        if cfg.Username != "" && (sys.Username == "SYSTEM" || sys.Username == "root") {
+                sys.Username = cfg.Username
+                logger.Info("Using saved username from config: %s", sys.Username)
+        }
+
+        // macOS: try to detect the real console user if config doesn't have one yet
+        if runtime.GOOS == "darwin" && cfg.Username == "" {
+                if detected := sysinfo.DetectUsername(); detected != "" {
+                        cfg.Username = detected
+                        cfg.Save()
+                        sys.Username = detected
+                        logger.Info("Detected macOS console user: %s", detected)
+                }
+        }
+
         logger.Info("Host: %s | User: %s | OS: %s %s", sys.Hostname, sys.Username, sys.OS, sys.OSVersion)
         logger.Info("IP: %s | Disk: %d/%d GB free/total", sys.IPAddress, sys.DiskFreeGB, sys.DiskTotalGB)
 
         // Create dashboard client
         dashClient := dashboard.NewClient(cfg.DashboardURL)
+        p.dashClient = dashClient
 
         // Start network detector
         detector := network.NewDetector(cfg.NASURL)
         detector.Start()
         defer detector.Stop()
+        p.detector = detector
 
         // ─── Register with dashboard ────────────────────────────────────
-        // Note: Registration goes to the Dashboard API, NOT the NAS.
-        // NAS reachability is only needed for backup operations.
         state := &agentState{}
+        p.state = state
 
         for attempt := 1; attempt <= 5; attempt++ {
                 resp, err := dashClient.Register(cfg, dashboard.RegisterPayload{
@@ -241,6 +344,21 @@ func main() {
                         MACAddress:   sys.MACAddress,
                 }); err != nil {
                         logger.Warn("Failed to send metadata: %v", err)
+                }
+
+                // Send startup event
+                if err := dashClient.SendEvent(dashboard.EventPayload{
+                        UUID:      cfg.UUID,
+                        EventType: "agent.started",
+                        Message:   fmt.Sprintf("Agent v%s started on %s", config.AgentVersion, sys.Hostname),
+                        Metadata: map[string]interface{}{
+                                "version":  config.AgentVersion,
+                                "hostname": sys.Hostname,
+                                "os":       sys.OS,
+                                "username": sys.Username,
+                        },
+                }); err != nil {
+                        logger.Warn("Failed to send startup event: %v", err)
                 }
         }
 
@@ -294,10 +412,8 @@ func main() {
         }
 
         // Also check for approval if registered but not yet approved
-        // Poll every 15 seconds — it's a tiny GET request and we want near-instant approval.
         if state.IsRegistered() && !state.IsApproved() {
                 go func() {
-                        // Check immediately, then every 15 seconds
                         checkApproval := func() bool {
                                 configResp, err := dashClient.GetConfig(cfg.UUID)
                                 if err != nil {
@@ -317,7 +433,6 @@ func main() {
                                 return false
                         }
 
-                        // Immediate first check
                         if checkApproval() {
                                 return
                         }
@@ -338,12 +453,26 @@ func main() {
                 case <-heartbeatTicker.C:
                 case <-triggerHeartbeat:
                         heartbeatTicker.Reset(heartbeatInterval)
+                case <-p.exit:
+                        logger.Info("Service stopping...")
+                        p.statusSrv.SetStatus("offline")
+                        return
                 }
+
                 // ─── Heartbeat ───────────────────────────────────────────
-                // Heartbeat goes to the Dashboard API — not gated by NAS reachability.
-                // NAS reachability only gates backup operations (Phase 2).
                 if !state.IsRegistered() {
-                        continue // Still waiting for registration
+                        continue
+                }
+
+                // macOS: refresh console user on each heartbeat
+                // The daemon runs as root, so we need to detect the real user dynamically
+                if runtime.GOOS == "darwin" {
+                        if consoleUser := sysinfo.GetConsoleUser(); consoleUser != "" && consoleUser != cfg.Username {
+                                logger.Info("Console user changed: %q → %q", cfg.Username, consoleUser)
+                                cfg.Username = consoleUser
+                                cfg.Save()
+                                sys.Username = consoleUser
+                        }
                 }
 
                 // Refresh disk info for heartbeat
@@ -354,6 +483,7 @@ func main() {
                         Status:           getAgentStatus(state),
                         AgentVersion:     config.AgentVersion,
                         OS:               sys.OS,
+                        Arch:             runtime.GOARCH,
                         OSVersion:        sys.OSVersion,
                         PCName:           sys.Hostname,
                         Username:         sys.Username,
@@ -384,40 +514,41 @@ func main() {
                         cfg.Save()
                 }
 
-                // Log heartbeat status
+                // Log heartbeat status + update status server
                 if state.IsApproved() {
                         logger.Info("Heartbeat OK — status: idle, next backup: %s", hbResp.ScheduleTime)
-                        // Update tray
-                        if trayInstance != nil {
-                                trayInstance.Update(tray.TrayInfo{
-                                        Status:     tray.StatusIdle,
-                                        NextBackup: hbResp.ScheduleTime,
-                                })
-                        }
+                        p.statusSrv.Update(ipc.AgentStatus{
+                                Status:     "idle",
+                                NextBackup: hbResp.ScheduleTime,
+                                LastBackup: "", // Will be filled by backup result
+                                Version:    config.AgentVersion,
+                        })
                 } else {
                         logger.Info("Heartbeat OK — still pending approval")
-                        if trayInstance != nil {
-                                trayInstance.SetStatus(tray.StatusOffline)
-                        }
+                        p.statusSrv.SetStatus("offline")
                 }
 
                 // ─── Force backup (triggered from dashboard) ─────────
                 if hbResp.ForceBackup && state.IsApproved() && !state.IsBackupRunning() {
                         logger.Info("🔴 Force backup triggered from dashboard — starting backup NOW")
-                        go runBackup(cfg, dashClient, detector, state, trayInstance)
+                        go runBackup(cfg, dashClient, detector, state, p.statusSrv)
                 }
 
                 // ─── Scheduled backup ───────────────────────────────
                 if state.IsApproved() && hbResp.ScheduleTime != "" && !state.IsBackupRunning() && detector.IsReachable() {
                         if isTimeForBackup(hbResp.ScheduleTime) {
                                 logger.Info("📅 Scheduled backup time reached: %s — starting backup", hbResp.ScheduleTime)
-                                go runBackup(cfg, dashClient, detector, state, trayInstance)
+                                go runBackup(cfg, dashClient, detector, state, p.statusSrv)
                         }
                 }
 
                 // ─── Metadata (daily) ───────────────────────────────────
                 if time.Since(lastMetadata) >= metadataInterval {
                         sys = sysinfo.Collect(config.AgentVersion)
+                        // Override username for SYSTEM context
+                        if cfg.Username != "" && sys.Username == "SYSTEM" {
+                                sys.Username = cfg.Username
+                        }
                         if err := dashClient.SendMetadata(dashboard.MetadataPayload{
                                 UUID:         cfg.UUID,
                                 Hostname:     sys.Hostname,
@@ -442,11 +573,43 @@ func main() {
                 // ─── Check for updates ──────────────────────────────────
                 if hbResp.UpdateAvailable && hbResp.UpdateDownloadURL != nil {
                         logger.Info("Update available: v%s — downloading and applying...", stringValue(hbResp.LatestVersion))
+
+                        // Send update started event
+                        _ = dashClient.SendEvent(dashboard.EventPayload{
+                                UUID:      cfg.UUID,
+                                EventType: "update.started",
+                                Message:   fmt.Sprintf("Update to v%s started", stringValue(hbResp.LatestVersion)),
+                                Metadata: map[string]interface{}{
+                                        "new_version": stringValue(hbResp.LatestVersion),
+                                },
+                        })
+
                         u := updater.NewUpdater(dashClient)
                         if u.CheckAndUpdate(cfg.UUID, hbResp.UpdateAvailable, hbResp.UpdateDownloadURL, hbResp.UpdateChecksum, hbResp.LatestVersion) {
-                                logger.Info("Update applied — restarting agent...")
-                                // Restart the agent process
-                                os.Exit(0) // The auto-start mechanism (registry/LaunchAgent) will restart us
+                                // Send update applied event (best effort before restart)
+                                _ = dashClient.SendEvent(dashboard.EventPayload{
+                                        UUID:      cfg.UUID,
+                                        EventType: "update.applied",
+                                        Message:   fmt.Sprintf("Agent updated to v%s", stringValue(hbResp.LatestVersion)),
+                                        Metadata: map[string]interface{}{
+                                                "new_version": stringValue(hbResp.LatestVersion),
+                                        },
+                                })
+
+                                logger.Info("Update applied — restarting service via SCM...")
+
+                                // Restart via SCM API — the new binary will start as SYSTEM with full privileges
+                                go func() {
+                                        time.Sleep(2 * time.Second) // Give the event time to be sent
+                                        if err := updater.RestartService(); err != nil {
+                                                logger.Error("Failed to restart service via SCM: %v", err)
+                                                // Fallback: exit the process; SCM recovery actions will restart it
+                                                os.Exit(1)
+                                        }
+                                }()
+
+                                // Stop our service so SCM can start the new binary
+                                return
                         }
                 }
 
@@ -487,9 +650,190 @@ func main() {
                                                 }
                                         }
                                         logger.Info("[DNS] Results reported: %d applied, %d failed", applied, failed)
+
+                                        // Send DNS event
+                                        if failed > 0 {
+                                                var errMsgs []string
+                                                for _, r := range results {
+                                                        if !r.Success {
+                                                                errMsgs = append(errMsgs, r.Error)
+                                                        }
+                                                }
+                                                _ = dashClient.SendEvent(dashboard.EventPayload{
+                                                        UUID:      cfg.UUID,
+                                                        EventType: "dns.failed",
+                                                        Message:   fmt.Sprintf("DNS update failed: %s", strings.Join(errMsgs, "; ")),
+                                                        Metadata: map[string]interface{}{
+                                                                "applied": applied,
+                                                                "failed":  failed,
+                                                        },
+                                                })
+                                        } else {
+                                                _ = dashClient.SendEvent(dashboard.EventPayload{
+                                                        UUID:      cfg.UUID,
+                                                        EventType: "dns.applied",
+                                                        Message:   fmt.Sprintf("DNS hosts updated: %d entries applied", applied),
+                                                        Metadata: map[string]interface{}{
+                                                                "applied": applied,
+                                                        },
+                                                })
+                                        }
                                 }
                         }()
                 }
+        }
+}
+
+// runBackup executes a backup cycle in a goroutine.
+func runBackup(cfg *config.Config, dashClient *dashboard.Client, detector *network.Detector, state *agentState, statusSrv *ipc.StatusServer) {
+        if state.IsBackupRunning() {
+                logger.Warn("Backup already running — skipping")
+                return
+        }
+
+        state.SetBackupRunning(true)
+        defer state.SetBackupRunning(false)
+
+        logger.Info("───────── Starting backup cycle ─────────")
+
+        // Update status
+        if statusSrv != nil {
+                statusSrv.SetStatus("backing_up")
+        }
+
+        // Check NAS reachability
+        if !detector.IsReachable() {
+                logger.Warn("NAS not reachable — skipping backup")
+                if statusSrv != nil {
+                        statusSrv.SetError("NAS unreachable")
+                }
+                // Send event: NAS unreachable
+                _ = dashClient.SendEvent(dashboard.EventPayload{
+                        UUID:      cfg.UUID,
+                        EventType: "backup.failed",
+                        Message:   "Backup skipped: NAS unreachable",
+                        Metadata: map[string]interface{}{
+                                "reason": "nas_unreachable",
+                        },
+                })
+                return
+        }
+
+        // Send event: backup started
+        _ = dashClient.SendEvent(dashboard.EventPayload{
+                UUID:      cfg.UUID,
+                EventType: "backup.started",
+                Message:   "Backup session started",
+        })
+
+        // Load backup state
+        backupState, err := backup.LoadState()
+        if err != nil {
+                logger.Error("Failed to load backup state: %v", err)
+                _ = dashClient.SendEvent(dashboard.EventPayload{
+                        UUID:      cfg.UUID,
+                        EventType: "backup.failed",
+                        Message:   fmt.Sprintf("Backup failed: could not load state (%v)", err),
+                        Metadata:  map[string]interface{}{"reason": "state_load_error"},
+                })
+                if statusSrv != nil {
+                        statusSrv.SetError("State load failed")
+                }
+                return
+        }
+
+        // Create NAS client
+        nasClient := nas.NewClient(cfg.NASURL, cfg.NASUser, cfg.NASPassword)
+
+        // Determine folders to back up
+        folders := cfg.BackupFolders
+        if len(folders) == 0 {
+                folders = []string{"Documents", "Desktop", "Downloads", "Pictures"}
+        }
+
+        // Get username for path resolution
+        sys := sysinfo.Collect(config.AgentVersion)
+
+        // Override username for SYSTEM context
+        if cfg.Username != "" && sys.Username == "SYSTEM" {
+                sys.Username = cfg.Username
+        }
+
+        // Create and run the backup engine
+        engine := backup.NewEngine(nasClient, dashClient, backupState, cfg.BackupFolder, folders, sys.Username, cfg.UUID)
+        result := engine.Run(false)
+
+        // Send event based on result
+        if result.Status == "completed" {
+                logger.Info("Backup completed ✅ — %d files uploaded (%s)", result.FilesUploaded, formatBytes(result.BytesUploaded))
+                if statusSrv != nil {
+                        statusSrv.SetLastBackup(time.Now().Format("3:04 PM"))
+                }
+                _ = dashClient.SendEvent(dashboard.EventPayload{
+                        UUID:      cfg.UUID,
+                        EventType: "backup.completed",
+                        Message:   fmt.Sprintf("Backup completed: %d files uploaded, %s transferred", result.FilesUploaded, formatBytes(result.BytesUploaded)),
+                        Metadata: map[string]interface{}{
+                                "files_uploaded": result.FilesUploaded,
+                                "bytes_uploaded": result.BytesUploaded,
+                                "files_scanned":  result.FilesScanned,
+                                "files_skipped":  result.FilesSkipped,
+                                "duration_sec":   int(result.FinishedAt.Sub(result.StartedAt).Seconds()),
+                        },
+                })
+        } else if result.Status == "partial" {
+                logger.Warn("Backup partial ⚠️ — %d uploaded, %d errors", result.FilesUploaded, len(result.Errors))
+                if statusSrv != nil {
+                        statusSrv.SetError("Partial backup")
+                }
+                var partialErrs []string
+                for i, e := range result.Errors {
+                        if i >= 5 {
+                                partialErrs = append(partialErrs, fmt.Sprintf("... and %d more", len(result.Errors)-5))
+                                break
+                        }
+                        partialErrs = append(partialErrs, fmt.Sprintf("%s: %s", e.File, e.Error))
+                }
+                _ = dashClient.SendEvent(dashboard.EventPayload{
+                        UUID:      cfg.UUID,
+                        EventType: "backup.partial",
+                        Message:   fmt.Sprintf("Backup partial (%d uploaded, %d errors): %s", result.FilesUploaded, len(result.Errors), strings.Join(partialErrs, "; ")),
+                        Metadata: map[string]interface{}{
+                                "files_uploaded": result.FilesUploaded,
+                                "error_count":    len(result.Errors),
+                                "bytes_uploaded": result.BytesUploaded,
+                        },
+                })
+        } else {
+                logger.Error("Backup failed ❌")
+                if statusSrv != nil {
+                        statusSrv.SetError("Backup failed")
+                }
+                failMsg := ""
+                if result.FatalError != "" {
+                        failMsg = fmt.Sprintf("Backup failed: %s", result.FatalError)
+                } else {
+                        var failErrs []string
+                        for i, e := range result.Errors {
+                                if i >= 5 {
+                                        failErrs = append(failErrs, fmt.Sprintf("... and %d more", len(result.Errors)-5))
+                                        break
+                                }
+                                failErrs = append(failErrs, fmt.Sprintf("%s: %s", e.File, e.Error))
+                        }
+                        failMsg = fmt.Sprintf("Backup failed (%d errors): %s", len(result.Errors), strings.Join(failErrs, "; "))
+                }
+                _ = dashClient.SendEvent(dashboard.EventPayload{
+                        UUID:      cfg.UUID,
+                        EventType: "backup.failed",
+                        Message:   failMsg,
+                        Metadata: map[string]interface{}{
+                                "error_count":    len(result.Errors),
+                                "files_uploaded": result.FilesUploaded,
+                                "bytes_uploaded": result.BytesUploaded,
+                                "fatal_error":    result.FatalError,
+                        },
+                })
         }
 }
 
@@ -516,88 +860,25 @@ func stringValue(s *string) string {
 // The schedule is a time like "09:00" — we run if we're within a 5-minute window.
 func isTimeForBackup(scheduleTime string) bool {
         now := time.Now()
-        scheduled, err := time.Parse("15:04", scheduleTime)
-        if err != nil {
-                return false
-        }
 
-        // Create today's scheduled time
-        target := time.Date(now.Year(), now.Month(), now.Day(), scheduled.Hour(), scheduled.Minute(), 0, 0, now.Location())
+        // Support comma-separated times (e.g. "09:00,13:00" for twice-a-day backup)
+        for _, t := range strings.Split(scheduleTime, ",") {
+                scheduled, err := time.Parse("15:04", strings.TrimSpace(t))
+                if err != nil {
+                        continue
+                }
 
-        // Run if we're within 5 minutes of the scheduled time
-        diff := now.Sub(target)
-        if diff >= 0 && diff < 5*time.Minute {
-                return true
+                // Create today's scheduled time
+                target := time.Date(now.Year(), now.Month(), now.Day(), scheduled.Hour(), scheduled.Minute(), 0, 0, now.Location())
+
+                // Run if we're within 5 minutes of the scheduled time
+                diff := now.Sub(target)
+                if diff >= 0 && diff < 5*time.Minute {
+                        return true
+                }
         }
 
         return false
-}
-
-// runBackup executes a backup cycle in a goroutine.
-func runBackup(cfg *config.Config, dashClient *dashboard.Client, detector *network.Detector, state *agentState, trayInstance *tray.Tray) {
-        if state.IsBackupRunning() {
-                logger.Warn("Backup already running — skipping")
-                return
-        }
-
-        state.SetBackupRunning(true)
-        defer state.SetBackupRunning(false)
-
-        logger.Info("───────── Starting backup cycle ─────────")
-
-        // Update tray
-        if trayInstance != nil {
-                trayInstance.SetStatus(tray.StatusBackingUp)
-        }
-
-        // Check NAS reachability
-        if !detector.IsReachable() {
-                logger.Warn("NAS not reachable — skipping backup")
-                if trayInstance != nil {
-                        trayInstance.SetError("NAS unreachable")
-                }
-                return
-        }
-
-        // Load backup state
-        backupState, err := backup.LoadState()
-        if err != nil {
-                logger.Error("Failed to load backup state: %v", err)
-                return
-        }
-
-        // Create NAS client
-        nasClient := nas.NewClient(cfg.NASURL, cfg.NASUser, cfg.NASPassword)
-
-        // Determine folders to back up
-        folders := cfg.BackupFolders
-        if len(folders) == 0 {
-                folders = []string{"Documents", "Desktop", "Downloads", "Pictures"}
-        }
-
-        // Get username for path resolution
-        sys := sysinfo.Collect(config.AgentVersion)
-
-        // Create and run the backup engine
-        engine := backup.NewEngine(nasClient, dashClient, backupState, cfg.BackupFolder, folders, sys.Username, cfg.UUID)
-        result := engine.Run(false) // false = not forced (this is called from scheduled/force, engine doesn't care)
-
-        if result.Status == "completed" {
-                logger.Info("Backup completed ✅ — %d files uploaded (%s)", result.FilesUploaded, formatBytes(result.BytesUploaded))
-                if trayInstance != nil {
-                        trayInstance.SetLastBackup(time.Now())
-                }
-        } else if result.Status == "partial" {
-                logger.Warn("Backup partial ⚠️ — %d uploaded, %d errors", result.FilesUploaded, len(result.Errors))
-                if trayInstance != nil {
-                        trayInstance.SetError("Partial backup")
-                }
-        } else {
-                logger.Error("Backup failed ❌")
-                if trayInstance != nil {
-                        trayInstance.SetError("Backup failed")
-                }
-        }
 }
 
 func formatBytes(b int64) string {
@@ -616,4 +897,48 @@ func formatBytes(b int64) string {
         default:
                 return fmt.Sprintf("%d B", b)
         }
+}
+
+// ─── Service helpers (platform-specific, separate files) ──────────
+// These are defined in:
+//   - service_detect_windows.go / service_detect_other.go  (isWindowsService)
+//   - elevate_windows.go / elevate_other.go                (ensureElevated, isElevated)
+
+// saveUsernameToConfig saves the current logged-in username to the agent config.
+// This is needed because the service runs as SYSTEM/root, which can't detect the real user.
+func saveUsernameToConfig() {
+        cfg, err := config.EnsureConfig()
+        if err != nil {
+                return
+        }
+        if cfg.Username == "" {
+                var username string
+                if runtime.GOOS == "darwin" {
+                        // macOS: try SUDO_USER first (set during sudo install),
+                        // then console user, then USER env var
+                        username = sysinfo.DetectUsername()
+                } else {
+                        username = os.Getenv("USERNAME")
+                        if username == "SYSTEM" {
+                                username = ""
+                        }
+                }
+                if username != "" {
+                        cfg.Username = username
+                        cfg.Save()
+                }
+        }
+}
+
+// newService creates a kardianos/service instance for the Windows service.
+func newService(prg *program) (service.Service, error) {
+        svcConfig := &service.Config{
+                Name:        "BackupAgent",
+                DisplayName: "NAS Backup Agent",
+                Description: "Company-wide NAS backup service — backs up user files to network storage",
+                Option: service.KeyValue{
+                        "StartType": "automatic",
+                },
+        }
+        return service.New(prg, svcConfig)
 }
