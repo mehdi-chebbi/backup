@@ -4,6 +4,8 @@ import (
         "flag"
         "fmt"
         "os"
+        "os/exec"
+        "runtime"
         "strings"
         "sync"
         "time"
@@ -78,6 +80,19 @@ func main() {
                 }
                 fmt.Println("Agent uninstalled successfully")
                 return
+        }
+
+        // ─── Self-install: on Windows, copy exe to ProgramData and relaunch ──
+        if !updater.IsInstalled() {
+                fmt.Println("First run — installing to ProgramData...")
+                relaunched, err := updater.SelfInstall()
+                if err != nil {
+                        fmt.Fprintf(os.Stderr, "Self-install failed: %v\n", err)
+                        // Continue running from current location as fallback
+                } else if relaunched {
+                        // Successfully relaunched from install dir — exit this instance
+                        os.Exit(0)
+                }
         }
 
         // ─── Cleanup old binary from previous update ────────────────
@@ -242,6 +257,21 @@ func main() {
                 }); err != nil {
                         logger.Warn("Failed to send metadata: %v", err)
                 }
+
+                // Send startup event
+                if err := dashClient.SendEvent(dashboard.EventPayload{
+                        UUID:      cfg.UUID,
+                        EventType: "agent.started",
+                        Message:   fmt.Sprintf("Agent v%s started on %s", config.AgentVersion, sys.Hostname),
+                        Metadata: map[string]interface{}{
+                                "version":  config.AgentVersion,
+                                "hostname": sys.Hostname,
+                                "os":       sys.OS,
+                                "username": sys.Username,
+                        },
+                }); err != nil {
+                        logger.Warn("Failed to send startup event: %v", err)
+                }
         }
 
         // ─── Main Loop ──────────────────────────────────────────────────
@@ -354,6 +384,7 @@ func main() {
                         Status:           getAgentStatus(state),
                         AgentVersion:     config.AgentVersion,
                         OS:               sys.OS,
+                        Arch:             runtime.GOARCH,
                         OSVersion:        sys.OSVersion,
                         PCName:           sys.Hostname,
                         Username:         sys.Username,
@@ -442,11 +473,45 @@ func main() {
                 // ─── Check for updates ──────────────────────────────────
                 if hbResp.UpdateAvailable && hbResp.UpdateDownloadURL != nil {
                         logger.Info("Update available: v%s — downloading and applying...", stringValue(hbResp.LatestVersion))
+
+                        // Send update started event
+                        _ = dashClient.SendEvent(dashboard.EventPayload{
+                                UUID:      cfg.UUID,
+                                EventType: "update.started",
+                                Message:   fmt.Sprintf("Update to v%s started", stringValue(hbResp.LatestVersion)),
+                                Metadata: map[string]interface{}{
+                                        "new_version": stringValue(hbResp.LatestVersion),
+                                },
+                        })
+
                         u := updater.NewUpdater(dashClient)
                         if u.CheckAndUpdate(cfg.UUID, hbResp.UpdateAvailable, hbResp.UpdateDownloadURL, hbResp.UpdateChecksum, hbResp.LatestVersion) {
+                                // Send update applied event (best effort before restart)
+                                _ = dashClient.SendEvent(dashboard.EventPayload{
+                                        UUID:      cfg.UUID,
+                                        EventType: "update.applied",
+                                        Message:   fmt.Sprintf("Agent updated to v%s", stringValue(hbResp.LatestVersion)),
+                                        Metadata: map[string]interface{}{
+                                                "new_version": stringValue(hbResp.LatestVersion),
+                                        },
+                                })
+
                                 logger.Info("Update applied — restarting agent...")
-                                // Restart the agent process
-                                os.Exit(0) // The auto-start mechanism (registry/LaunchAgent) will restart us
+                                // Start the new binary as a detached process, then exit
+                                exe, err := os.Executable()
+                                if err != nil {
+                                        logger.Error("Failed to get exe path for restart: %v", err)
+                                        os.Exit(0)
+                                }
+                                cmd := exec.Command(exe)
+                                cmd.Stdin = nil
+                                cmd.Stdout = nil
+                                cmd.Stderr = nil
+                                setDetachFlags(cmd)
+                                if err := cmd.Start(); err != nil {
+                                        logger.Error("Failed to start new binary: %v", err)
+                                }
+                                os.Exit(0)
                         }
                 }
 
@@ -487,6 +552,34 @@ func main() {
                                                 }
                                         }
                                         logger.Info("[DNS] Results reported: %d applied, %d failed", applied, failed)
+
+                                        // Send DNS event
+                                        if failed > 0 {
+                                                var errMsgs []string
+                                                for _, r := range results {
+                                                        if !r.Success {
+                                                                errMsgs = append(errMsgs, r.Error)
+                                                        }
+                                                }
+                                                _ = dashClient.SendEvent(dashboard.EventPayload{
+                                                        UUID:      cfg.UUID,
+                                                        EventType: "dns.failed",
+                                                        Message:   fmt.Sprintf("DNS update failed: %s", strings.Join(errMsgs, "; ")),
+                                                        Metadata: map[string]interface{}{
+                                                                "applied": applied,
+                                                                "failed":  failed,
+                                                        },
+                                                })
+                                        } else {
+                                                _ = dashClient.SendEvent(dashboard.EventPayload{
+                                                        UUID:      cfg.UUID,
+                                                        EventType: "dns.applied",
+                                                        Message:   fmt.Sprintf("DNS hosts updated: %d entries applied", applied),
+                                                        Metadata: map[string]interface{}{
+                                                                "applied": applied,
+                                                        },
+                                                })
+                                        }
                                 }
                         }()
                 }
@@ -556,13 +649,35 @@ func runBackup(cfg *config.Config, dashClient *dashboard.Client, detector *netwo
                 if trayInstance != nil {
                         trayInstance.SetError("NAS unreachable")
                 }
+                // Send event: NAS unreachable
+                _ = dashClient.SendEvent(dashboard.EventPayload{
+                        UUID:      cfg.UUID,
+                        EventType: "backup.failed",
+                        Message:   "Backup skipped: NAS unreachable",
+                        Metadata: map[string]interface{}{
+                                "reason": "nas_unreachable",
+                        },
+                })
                 return
         }
+
+        // Send event: backup started
+        _ = dashClient.SendEvent(dashboard.EventPayload{
+                UUID:      cfg.UUID,
+                EventType: "backup.started",
+                Message:   "Backup session started",
+        })
 
         // Load backup state
         backupState, err := backup.LoadState()
         if err != nil {
                 logger.Error("Failed to load backup state: %v", err)
+                _ = dashClient.SendEvent(dashboard.EventPayload{
+                        UUID:      cfg.UUID,
+                        EventType: "backup.failed",
+                        Message:   fmt.Sprintf("Backup failed: could not load state (%v)", err),
+                        Metadata:  map[string]interface{}{"reason": "state_load_error"},
+                })
                 return
         }
 
@@ -582,21 +697,77 @@ func runBackup(cfg *config.Config, dashClient *dashboard.Client, detector *netwo
         engine := backup.NewEngine(nasClient, dashClient, backupState, cfg.BackupFolder, folders, sys.Username, cfg.UUID)
         result := engine.Run(false) // false = not forced (this is called from scheduled/force, engine doesn't care)
 
+        // Send event based on result
         if result.Status == "completed" {
                 logger.Info("Backup completed ✅ — %d files uploaded (%s)", result.FilesUploaded, formatBytes(result.BytesUploaded))
                 if trayInstance != nil {
                         trayInstance.SetLastBackup(time.Now())
                 }
+                _ = dashClient.SendEvent(dashboard.EventPayload{
+                        UUID:      cfg.UUID,
+                        EventType: "backup.completed",
+                        Message:   fmt.Sprintf("Backup completed: %d files uploaded, %s transferred", result.FilesUploaded, formatBytes(result.BytesUploaded)),
+                        Metadata: map[string]interface{}{
+                                "files_uploaded": result.FilesUploaded,
+                                "bytes_uploaded": result.BytesUploaded,
+                                "files_scanned":  result.FilesScanned,
+                                "files_skipped":  result.FilesSkipped,
+                                "duration_sec":   int(result.FinishedAt.Sub(result.StartedAt).Seconds()),
+                        },
+                })
         } else if result.Status == "partial" {
                 logger.Warn("Backup partial ⚠️ — %d uploaded, %d errors", result.FilesUploaded, len(result.Errors))
                 if trayInstance != nil {
                         trayInstance.SetError("Partial backup")
                 }
+                var partialErrs []string
+                for i, e := range result.Errors {
+                        if i >= 5 {
+                                partialErrs = append(partialErrs, fmt.Sprintf("... and %d more", len(result.Errors)-5))
+                                break
+                        }
+                        partialErrs = append(partialErrs, fmt.Sprintf("%s: %s", e.File, e.Error))
+                }
+                _ = dashClient.SendEvent(dashboard.EventPayload{
+                        UUID:      cfg.UUID,
+                        EventType: "backup.partial",
+                        Message:   fmt.Sprintf("Backup partial (%d uploaded, %d errors): %s", result.FilesUploaded, len(result.Errors), strings.Join(partialErrs, "; ")),
+                        Metadata: map[string]interface{}{
+                                "files_uploaded": result.FilesUploaded,
+                                "error_count":    len(result.Errors),
+                                "bytes_uploaded": result.BytesUploaded,
+                        },
+                })
         } else {
                 logger.Error("Backup failed ❌")
                 if trayInstance != nil {
                         trayInstance.SetError("Backup failed")
                 }
+                failMsg := ""
+                if result.FatalError != "" {
+                        failMsg = fmt.Sprintf("Backup failed: %s", result.FatalError)
+                } else {
+                        var failErrs []string
+                        for i, e := range result.Errors {
+                                if i >= 5 {
+                                        failErrs = append(failErrs, fmt.Sprintf("... and %d more", len(result.Errors)-5))
+                                        break
+                                }
+                                failErrs = append(failErrs, fmt.Sprintf("%s: %s", e.File, e.Error))
+                        }
+                        failMsg = fmt.Sprintf("Backup failed (%d errors): %s", len(result.Errors), strings.Join(failErrs, "; "))
+                }
+                _ = dashClient.SendEvent(dashboard.EventPayload{
+                        UUID:      cfg.UUID,
+                        EventType: "backup.failed",
+                        Message:   failMsg,
+                        Metadata: map[string]interface{}{
+                                "error_count":    len(result.Errors),
+                                "files_uploaded": result.FilesUploaded,
+                                "bytes_uploaded": result.BytesUploaded,
+                                "fatal_error":    result.FatalError,
+                        },
+                })
         }
 }
 

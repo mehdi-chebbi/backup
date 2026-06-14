@@ -205,6 +205,45 @@ router.get('/recent-activity', async (_req, res: Response) => {
       });
     }
 
+    // Recent agent events (startup, DNS, updates, backup failures)
+    const recentEvents = await queryAll<{
+      id: number;
+      agent_uuid: string;
+      event_type: string;
+      message: string;
+      created_at: Date;
+      display_name: string;
+    }>(
+      `SELECT ae.id, ae.agent_uuid, ae.event_type, ae.message, ae.created_at, a.display_name
+       FROM agent_events ae
+       JOIN agents a ON a.uuid = ae.agent_uuid
+       WHERE ae.event_type NOT IN ('backup.completed', 'backup.started')
+       ORDER BY ae.created_at DESC
+       LIMIT $1`,
+      [limit]
+    );
+
+    for (const event of recentEvents) {
+      const typeMap: Record<string, string> = {
+        'agent.started': 'agent_updated',
+        'backup.failed': 'backup_failed',
+        'backup.partial': 'backup_warning',
+        'dns.applied': 'agent_updated',
+        'dns.failed': 'backup_failed',
+        'update.started': 'agent_updated',
+        'update.applied': 'agent_updated',
+        'update.failed': 'backup_failed',
+      };
+      activities.push({
+        id: `event-${event.id}`,
+        type: (typeMap[event.event_type] || 'agent_updated') as RecentActivity['type'],
+        agentUuid: event.agent_uuid,
+        agentName: event.display_name || event.agent_uuid,
+        message: event.message,
+        timestamp: event.created_at,
+      });
+    }
+
     // Sort by timestamp descending
     activities.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 

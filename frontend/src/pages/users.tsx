@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { usersApi, formatSize, formatRelativeTime, formatDateTime, type Agent, type AgentDetail, type BackupLog, type Alert } from '@/lib/api';
+import { usersApi, formatSize, formatRelativeTime, formatDateTime, type Agent, type AgentDetail, type BackupLog, type Alert, type AgentEvent } from '@/lib/api';
 import { useAuth } from '@/contexts/auth';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -15,6 +15,7 @@ import {
   Search, UserCheck, UserX, Users, ArrowLeft, Monitor,
   HardDrive, Cpu, Clock, AlertTriangle, ChevronDown, ChevronRight,
   FileText, Shield, Pencil, X, Check, Plus, Trash2, Play,
+  Activity, Power, RefreshCw, Globe, Zap,
 } from 'lucide-react';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
@@ -169,6 +170,7 @@ export function UsersPage() {
                 <TableHead>PC Name</TableHead>
                 <TableHead>OS</TableHead>
                 <TableHead>Status</TableHead>
+                <TableHead>Last Heartbeat</TableHead>
                 <TableHead>Last Backup</TableHead>
                 <TableHead>Storage</TableHead>
                 <TableHead>Agent Version</TableHead>
@@ -177,7 +179,7 @@ export function UsersPage() {
             <TableBody>
               {agents.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={7} className="text-center text-muted-foreground py-8">
+                  <TableCell colSpan={8} className="text-center text-muted-foreground py-8">
                     No agents found
                   </TableCell>
                 </TableRow>
@@ -196,6 +198,7 @@ export function UsersPage() {
                     <TableCell>
                       <StatusBadge status={agent.computed_status || agent.status} />
                     </TableCell>
+                    <TableCell>{formatRelativeTime(agent.last_heartbeat)}</TableCell>
                     <TableCell>{formatRelativeTime(agent.last_backup)}</TableCell>
                     <TableCell>{formatSize(agent.nas_storage_used_bytes)}</TableCell>
                     <TableCell>{agent.agent_version}</TableCell>
@@ -368,7 +371,7 @@ export function UserDetailPage() {
   if (loading) return <div className="text-muted-foreground">Loading...</div>;
   if (!detail) return <div className="text-muted-foreground">Agent not found</div>;
 
-  const { agent, alerts, logs, backupHistory } = detail;
+  const { agent, alerts, logs, events, backupHistory } = detail;
 
   return (
     <div className="space-y-6">
@@ -635,6 +638,48 @@ export function UserDetailPage() {
         </Card>
       )}
 
+      {/* Activity Timeline */}
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="text-base flex items-center gap-2">
+            <Activity className="h-4 w-4" />
+            Activity Timeline
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="max-h-96 overflow-y-auto">
+            {events.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No activity yet</p>
+            ) : (
+              <div className="relative">
+                {/* Timeline line */}
+                <div className="absolute left-[15px] top-2 bottom-2 w-px bg-border" />
+                <div className="space-y-0">
+                  {events.map((event) => (
+                    <div key={event.id} className="flex items-start gap-3 relative pb-3 last:pb-0">
+                      <div className="shrink-0 w-[31px] flex items-start justify-center pt-1">
+                        <EventIcon eventType={event.event_type} />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
+                            <EventLabel eventType={event.event_type} />
+                          </span>
+                          <span className="text-xs text-muted-foreground">
+                            {formatRelativeTime(event.created_at)}
+                          </span>
+                        </div>
+                        <p className="text-sm mt-0.5">{event.message}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
       {/* Backup History Chart */}
       {backupHistory.length > 0 && (
         <Card>
@@ -684,6 +729,67 @@ export function UserDetailPage() {
       </Card>
     </div>
   );
+}
+
+// ─── Event Helpers ──────────────────────────────────────────────────
+
+function EventIcon({ eventType }: { eventType: string }) {
+  const baseClass = "h-[10px] w-[10px] rounded-full shrink-0";
+
+  if (eventType.startsWith('backup.')) {
+    switch (eventType) {
+      case 'backup.started':
+        return <RefreshCw className="h-3.5 w-3.5 text-blue-500 shrink-0 animate-spin" style={{ animationDuration: '2s' }} />;
+      case 'backup.completed':
+        return <div className={`${baseClass} bg-green-500`} />;
+      case 'backup.partial':
+        return <div className={`${baseClass} bg-amber-500`} />;
+      case 'backup.failed':
+        return <div className={`${baseClass} bg-red-500`} />;
+    }
+  }
+
+  if (eventType.startsWith('dns.')) {
+    switch (eventType) {
+      case 'dns.failed':
+        return <Globe className="h-3.5 w-3.5 text-red-500 shrink-0" />;
+      default:
+        return <Globe className="h-3.5 w-3.5 text-purple-500 shrink-0" />;
+    }
+  }
+
+  if (eventType.startsWith('update.')) {
+    switch (eventType) {
+      case 'update.started':
+        return <Zap className="h-3.5 w-3.5 text-blue-500 shrink-0" />;
+      case 'update.applied':
+        return <Zap className="h-3.5 w-3.5 text-green-500 shrink-0" />;
+      case 'update.failed':
+        return <Zap className="h-3.5 w-3.5 text-red-500 shrink-0" />;
+    }
+  }
+
+  if (eventType === 'agent.started') {
+    return <Power className="h-3.5 w-3.5 text-emerald-500 shrink-0" />;
+  }
+
+  return <div className={`${baseClass} bg-muted-foreground`} />;
+}
+
+function EventLabel({ eventType }: { eventType: string }) {
+  const labels: Record<string, string> = {
+    'agent.started': 'Agent Started',
+    'backup.started': 'Backup Started',
+    'backup.completed': 'Backup Completed',
+    'backup.partial': 'Backup Partial',
+    'backup.failed': 'Backup Failed',
+    'dns.applied': 'DNS Updated',
+    'dns.failed': 'DNS Failed',
+    'update.started': 'Update Started',
+    'update.applied': 'Update Applied',
+    'update.failed': 'Update Failed',
+  };
+  return <>{labels[eventType] || eventType}</>;
 }
 
 // ─── Log Session ───────────────────────────────────────────────────

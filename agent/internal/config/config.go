@@ -9,17 +9,20 @@ import (
 )
 
 // AgentVersion is the current version of the agent binary.
-const AgentVersion = "1.0.0"
+// Overridden at build time via: -ldflags "-X config.AgentVersion=X.Y.Z"
+var AgentVersion = "1.0.0"
 
-// Hardcoded NAS credentials (single shared account for all agents).
-const (
+// NAS credentials (single shared account for all agents).
+// NASURL is overridden at build time via: -ldflags "-X config.NASURL=http://..."
+var (
         NASUser     = "mehdi"
         NASPassword = "azeqsdwxc123"
         NASURL      = "http://10.1.60.200:8080"
 )
 
 // DefaultDashboardURL is the default dashboard API endpoint.
-const DefaultDashboardURL = "http://10.1.60.200:3000"
+// Overridden at build time via: -ldflags "-X config.DefaultDashboardURL=http://..."
+var DefaultDashboardURL = "http://10.1.60.200:3000"
 
 // Config is the agent's local configuration, persisted to disk.
 type Config struct {

@@ -5,6 +5,7 @@ import (
         "sync"
         "time"
 
+        "backup-agent/internal/config"
         "backup-agent/internal/logger"
 
         "github.com/getlantern/systray"
@@ -107,16 +108,16 @@ func (t *Tray) refresh() {
         switch t.info.Status {
         case StatusIdle:
                 systray.SetTitle("✅")
-                systray.SetTooltip("Backup up to date")
+                systray.SetTooltip(fmt.Sprintf("NAS Backup v%s - Up to date", config.AgentVersion))
         case StatusBackingUp:
                 systray.SetTitle("🔄")
-                systray.SetTooltip("Backing up... " + t.info.Progress)
+                systray.SetTooltip(fmt.Sprintf("NAS Backup v%s - Backing up... %s", config.AgentVersion, t.info.Progress))
         case StatusError:
                 systray.SetTitle("⚠️")
-                systray.SetTooltip("Backup delayed: " + t.info.ErrorMsg)
+                systray.SetTooltip(fmt.Sprintf("NAS Backup v%s - Backup delayed: %s", config.AgentVersion, t.info.ErrorMsg))
         case StatusOffline:
                 systray.SetTitle("⏳")
-                systray.SetTooltip("Waiting for connection...")
+                systray.SetTooltip(fmt.Sprintf("NAS Backup v%s - Waiting for connection...", config.AgentVersion))
         }
 }
 
@@ -149,6 +150,10 @@ func onReady() {
         // Status item (read-only display)
         statusItem := systray.AddMenuItem("Status: Starting...", "")
         statusItem.Disable()
+
+        // Version
+        versionItem := systray.AddMenuItem(fmt.Sprintf("Version: v%s", config.AgentVersion), "")
+        versionItem.Disable()
 
         systray.AddSeparator()
 

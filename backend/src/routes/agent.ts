@@ -62,7 +62,7 @@ router.post('/register', async (req: Request, res: Response) => {
 
 router.post('/heartbeat', async (req: Request, res: Response) => {
   try {
-    const { uuid, status, last_backup, agent_version, os, os_version, pc_name, username, ip_address, local_disk_free_gb, local_disk_total_gb } = req.body;
+    const { uuid, status, last_backup, agent_version, os, os_version, pc_name, username, ip_address, local_disk_free_gb, local_disk_total_gb, arch } = req.body;
 
     if (!uuid) {
       res.status(400).json({ error: 'UUID is required' });
@@ -136,8 +136,32 @@ router.post('/heartbeat', async (req: Request, res: Response) => {
 
     if (pendingUpdate) {
       latestVersion = pendingUpdate.version;
-      updateChecksum = pendingUpdate.windows_checksum; // Agent will specify OS
-      updateDownloadUrl = `/api/agent/update-download?uuid=${uuid}&os=windows`;
+
+      // Determine the correct binary for the agent's platform
+      const agentOs = (os || 'windows').toLowerCase();
+      let updateOs = 'windows';
+      let binaryChecksum: string | null = null;
+
+      if (agentOs === 'macos' || agentOs === 'darwin') {
+        if (arch === 'arm64') {
+          updateOs = 'macos-arm';
+          binaryChecksum = pendingUpdate.macos_arm_checksum;
+        } else {
+          updateOs = 'macos';
+          binaryChecksum = pendingUpdate.macos_checksum;
+        }
+      } else {
+        updateOs = 'windows';
+        binaryChecksum = pendingUpdate.windows_checksum;
+      }
+
+      updateChecksum = binaryChecksum;
+
+      // Build absolute URL — respect reverse-proxy headers
+      const protocol = req.get('x-forwarded-proto') || req.protocol || 'http';
+      const host = req.get('x-forwarded-host') || req.get('host');
+      const relativePath = `/api/agent/update-download?uuid=${uuid}&os=${updateOs}`;
+      updateDownloadUrl = host ? `${protocol}://${host}${relativePath}` : relativePath;
     }
 
     const config = await getAgentConfig(uuid);
@@ -540,3 +564,34 @@ async function getAgentConfig(uuid: string) {
     latest_version: latestUpdate?.version || agent.agent_version,
   };
 }
+
+// ─── Agent Event ───────────────────────────────────────────────────
+
+router.post('/event', async (req: Request, res: Response) => {
+  try {
+    const { uuid, event_type, message, metadata } = req.body;
+
+    if (!uuid || !event_type || !message) {
+      res.status(400).json({ error: 'Missing required fields: uuid, event_type, message' });
+      return;
+    }
+
+    const agent = await queryOne<{ uuid: string }>('SELECT uuid FROM agents WHERE uuid = $1', [uuid]);
+    if (!agent) {
+      res.status(403).json({ error: 'Unknown agent' });
+      return;
+    }
+
+    await query(
+      `INSERT INTO agent_events (agent_uuid, event_type, message, metadata)
+       VALUES ($1, $2, $3, $4)`,
+      [uuid, event_type, message, metadata ? JSON.stringify(metadata) : null]
+    );
+
+    res.json({ success: true });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[Agent] Event error:', msg);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});

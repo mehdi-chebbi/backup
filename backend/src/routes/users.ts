@@ -116,6 +116,12 @@ router.get('/:uuid', async (req: Request, res: Response) => {
       [uuid]
     );
 
+    // Get recent agent events (activity timeline)
+    const events = await queryAll(
+      'SELECT * FROM agent_events WHERE agent_uuid = $1 ORDER BY created_at DESC LIMIT 100',
+      [uuid]
+    );
+
     // Get backup history chart data (last 30 days)
     const backupHistory = await queryAll<{
       date: string;
@@ -141,6 +147,10 @@ router.get('/:uuid', async (req: Request, res: Response) => {
       logs: logs.map(l => ({
         ...l,
         errors_json: parseJsonField(l.errors_json),
+      })),
+      events: events.map(e => ({
+        ...e,
+        metadata: parseJsonField(e.metadata),
       })),
       backupHistory: backupHistory.map(h => ({
         date: h.date,

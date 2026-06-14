@@ -41,6 +41,13 @@ func (u *Updater) CheckAndUpdate(uuid string, updateAvailable bool, downloadURL 
         if err != nil {
                 logger.Error("Update download failed: %v", err)
                 u.reportResult(uuid, *latestVersion, false, fmt.Sprintf("Download failed: %v", err))
+                // Send event
+                _ = u.dashClient.SendEvent(dashboard.EventPayload{
+                        UUID:      uuid,
+                        EventType: "update.failed",
+                        Message:   fmt.Sprintf("Update to v%s failed: %v", *latestVersion, err),
+                        Metadata:  map[string]interface{}{"new_version": *latestVersion, "error": fmt.Sprintf("Download failed: %v", err)},
+                })
                 return false
         }
         defer os.Remove(tmpFile) // Clean up temp file
@@ -50,6 +57,13 @@ func (u *Updater) CheckAndUpdate(uuid string, updateAvailable bool, downloadURL 
                 if err := u.verifyChecksum(tmpFile, *checksum); err != nil {
                         logger.Error("Update checksum verification failed: %v", err)
                         u.reportResult(uuid, *latestVersion, false, fmt.Sprintf("Checksum failed: %v", err))
+                        // Send event
+                        _ = u.dashClient.SendEvent(dashboard.EventPayload{
+                                UUID:      uuid,
+                                EventType: "update.failed",
+                                Message:   fmt.Sprintf("Update to v%s failed: %v", *latestVersion, err),
+                                Metadata:  map[string]interface{}{"new_version": *latestVersion, "error": fmt.Sprintf("Checksum failed: %v", err)},
+                        })
                         return false
                 }
                 logger.Info("Update checksum verified ✅")
@@ -59,6 +73,13 @@ func (u *Updater) CheckAndUpdate(uuid string, updateAvailable bool, downloadURL 
         if err := u.applyUpdate(tmpFile); err != nil {
                 logger.Error("Update apply failed: %v", err)
                 u.reportResult(uuid, *latestVersion, false, fmt.Sprintf("Apply failed: %v", err))
+                // Send event
+                _ = u.dashClient.SendEvent(dashboard.EventPayload{
+                        UUID:      uuid,
+                        EventType: "update.failed",
+                        Message:   fmt.Sprintf("Update to v%s failed: %v", *latestVersion, err),
+                        Metadata:  map[string]interface{}{"new_version": *latestVersion, "error": fmt.Sprintf("Apply failed: %v", err)},
+                })
                 return false
         }
 
@@ -84,8 +105,12 @@ func (u *Updater) downloadFile(url string) (string, error) {
                 return "", fmt.Errorf("download HTTP %d", resp.StatusCode)
         }
 
-        // Create temp file
-        tmpFile, err := os.CreateTemp("", "backup-agent-update-*.exe")
+        // Create temp file — use platform-appropriate extension
+        ext := ""
+        if runtime.GOOS == "windows" {
+                ext = ".exe"
+        }
+        tmpFile, err := os.CreateTemp("", "backup-agent-update-*"+ext)
         if err != nil {
                 return "", fmt.Errorf("create temp file: %w", err)
         }
