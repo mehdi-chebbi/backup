@@ -233,7 +233,17 @@ func ScanAllFolders(folderNames []string, username string) *ScanResult {
                         continue
                 }
 
-                files, size, locked, _ := ScanFolder(localPath, folderName)
+                // Determine the base folder name for NAS path construction.
+                // For named folders like "Documents", use the name directly.
+                // For absolute paths like "C:\Users\mehdi\Projects", extract just the
+                // last component ("Projects") so the NAS path is /Backups/user/Projects/
+                // instead of /Backups/user/C:/Users/mehdi/Projects/
+                baseName := folderName
+                if filepath.IsAbs(folderName) {
+                        baseName = filepath.Base(folderName)
+                }
+
+                files, size, locked, _ := ScanFolder(localPath, baseName)
                 result.Files = append(result.Files, files...)
                 result.TotalSize += size
                 result.LockedFiles += locked

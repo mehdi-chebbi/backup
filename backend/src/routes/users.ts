@@ -187,11 +187,14 @@ router.post('/:uuid/approve', requireAdmin, async (req: Request, res: Response) 
       return;
     }
 
+    // Sanitize username for NAS folder creation (strip $, invalid chars)
+    const sanitizedUsername = agent.username.replace(/\$+$/, '').replace(/[^a-zA-Z0-9_.\-]/g, '_') || 'unknown';
+
     // Resolve display name
     const resolvedDisplayName = display_name || agent.username;
 
     // Resolve backup folder
-    const resolvedBackupFolder = backup_folder || `/Backups/${agent.username}/`;
+    const resolvedBackupFolder = backup_folder || `/Backups/${sanitizedUsername}/`;
 
     // Resolve backup folders
     const defaultFolders = await queryOne<{ default_backup_folders: string }>(
@@ -220,8 +223,8 @@ router.post('/:uuid/approve', requireAdmin, async (req: Request, res: Response) 
     try {
       // Create /Backups if not exists
       await createFolder('/', 'Backups');
-      // Create /Backups/{username}/
-      await createFolder('/Backups', agent.username);
+      // Create /Backups/{sanitizedUsername}/
+      await createFolder('/Backups', sanitizedUsername);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       console.warn('[Users] Could not create NAS folder:', msg);
@@ -288,6 +291,9 @@ router.post('/approve-all', requireAdmin, async (req: Request, res: Response) =>
 
       if (!agentData) continue;
 
+      // Sanitize username for NAS folder creation (strip $, invalid chars)
+      const sanitizedUsername = agentData.username.replace(/\$+$/, '').replace(/[^a-zA-Z0-9_.\-]/g, '_') || 'unknown';
+
       const defaultFolders = await queryOne<{ default_backup_folders: string }>(
         "SELECT default_backup_folders FROM settings WHERE id = 'main'"
       );
@@ -315,13 +321,13 @@ router.post('/approve-all', requireAdmin, async (req: Request, res: Response) =>
           approved_by = $6,
           updated_at = NOW()
         WHERE uuid = $1`,
-        [agent.uuid, agentData.username, `/Backups/${agentData.username}/`, JSON.stringify(backupFolders), scheduleGroup, req.user!.id]
+        [agent.uuid, agentData.username, `/Backups/${sanitizedUsername}/`, JSON.stringify(backupFolders), scheduleGroup, req.user!.id]
       );
 
       // Create NAS folder
       try {
         await createFolder('/', 'Backups');
-        await createFolder('/Backups', agentData.username);
+        await createFolder('/Backups', sanitizedUsername);
       } catch {
         // Ignore NAS errors during bulk approve
       }

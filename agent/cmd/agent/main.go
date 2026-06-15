@@ -4,6 +4,7 @@ import (
         "flag"
         "fmt"
         "os"
+        "path/filepath"
         "runtime"
         "strings"
         "sync"
@@ -261,21 +262,24 @@ func (p *program) runAgent() {
         // Gather system info
         sys := sysinfo.Collect(config.AgentVersion)
 
-        // Override the username with the one saved during install (if available)
-        // because the service runs as SYSTEM/root, os.Getenv returns "SYSTEM"/"root"
-        if cfg.Username != "" && (sys.Username == "SYSTEM" || sys.Username == "root") {
-                sys.Username = cfg.Username
-                logger.Info("Using saved username from config: %s", sys.Username)
-        }
-
-        // macOS: try to detect the real console user if config doesn't have one yet
-        if runtime.GOOS == "darwin" && cfg.Username == "" {
-                if detected := sysinfo.DetectUsername(); detected != "" {
+        // Detect and save username on first run if not already set.
+        // This is critical because the service runs as SYSTEM/root and
+        // os.Getenv returns "SYSTEM"/"root" — but also because USERNAME
+        // can return computer account names like "MEHDI$" which are invalid.
+        if cfg.Username == "" {
+                detected := detectValidUsername(sys.Username)
+                if detected != "" {
                         cfg.Username = detected
                         cfg.Save()
-                        sys.Username = detected
-                        logger.Info("Detected macOS console user: %s", detected)
+                        logger.Info("Detected and saved username: %s", detected)
                 }
+        }
+
+        // Override the username with the one saved in config (if available)
+        // because the service runs as SYSTEM/root, os.Getenv returns "SYSTEM"/"root"
+        if cfg.Username != "" && (sys.Username == "SYSTEM" || sys.Username == "root" || strings.HasSuffix(sys.Username, "$")) {
+                sys.Username = cfg.Username
+                logger.Info("Using saved username from config: %s", sys.Username)
         }
 
         logger.Info("Host: %s | User: %s | OS: %s %s", sys.Hostname, sys.Username, sys.OS, sys.OSVersion)
@@ -545,8 +549,8 @@ func (p *program) runAgent() {
                 // ─── Metadata (daily) ───────────────────────────────────
                 if time.Since(lastMetadata) >= metadataInterval {
                         sys = sysinfo.Collect(config.AgentVersion)
-                        // Override username for SYSTEM context
-                        if cfg.Username != "" && sys.Username == "SYSTEM" {
+                        // Override username for SYSTEM/computer-account context
+                        if cfg.Username != "" && (sys.Username == "SYSTEM" || sys.Username == "root" || strings.HasSuffix(sys.Username, "$")) {
                                 sys.Username = cfg.Username
                         }
                         if err := dashClient.SendMetadata(dashboard.MetadataPayload{
@@ -754,8 +758,8 @@ func runBackup(cfg *config.Config, dashClient *dashboard.Client, detector *netwo
         // Get username for path resolution
         sys := sysinfo.Collect(config.AgentVersion)
 
-        // Override username for SYSTEM context
-        if cfg.Username != "" && sys.Username == "SYSTEM" {
+        // Override username for SYSTEM/computer-account context
+        if cfg.Username != "" && (sys.Username == "SYSTEM" || sys.Username == "root" || strings.HasSuffix(sys.Username, "$")) {
                 sys.Username = cfg.Username
         }
 
@@ -914,14 +918,9 @@ func saveUsernameToConfig() {
         if cfg.Username == "" {
                 var username string
                 if runtime.GOOS == "darwin" {
-                        // macOS: try SUDO_USER first (set during sudo install),
-                        // then console user, then USER env var
                         username = sysinfo.DetectUsername()
                 } else {
-                        username = os.Getenv("USERNAME")
-                        if username == "SYSTEM" {
-                                username = ""
-                        }
+                        username = detectValidUsername(os.Getenv("USERNAME"))
                 }
                 if username != "" {
                         cfg.Username = username
@@ -941,4 +940,81 @@ func newService(prg *program) (service.Service, error) {
                 },
         }
         return service.New(prg, svcConfig)
+}
+
+// detectValidUsername attempts to find a valid username that has an existing user profile.
+// It handles common issues:
+//   - "SYSTEM" or "root" when running as a service (should use saved config username)
+//   - Computer account names ending with "$" (e.g. "MEHDI$")
+//   - Missing user profile directories
+//
+// Returns empty string if no valid username can be determined.
+func detectValidUsername(envUsername string) string {
+        // Strip trailing $ (computer account name, e.g. "MEHDI$" → "MEHDI")
+        username := strings.TrimSuffix(envUsername, "$")
+
+        if username == "" || username == "SYSTEM" || username == "root" {
+                // Try macOS detection first
+                if runtime.GOOS == "darwin" {
+                        if detected := sysinfo.DetectUsername(); detected != "" {
+                                return detected
+                        }
+                }
+
+                // On Windows, try to find the real user by scanning C:\Users\
+                if runtime.GOOS == "windows" {
+                        if detected := detectWindowsUser(); detected != "" {
+                                return detected
+                        }
+                }
+
+                return ""
+        }
+
+        // Validate that the user profile directory exists
+        if runtime.GOOS == "windows" {
+                profileDir := filepath.Join("C:", "Users", username)
+                if _, err := os.Stat(profileDir); err != nil {
+                        logger.Warn("User profile directory does not exist: %s — trying to detect real user", profileDir)
+                        if detected := detectWindowsUser(); detected != "" {
+                                return detected
+                        }
+                }
+        }
+
+        return username
+}
+
+// detectWindowsUser scans C:\Users\ for real user profiles,
+// skipping system accounts (Public, Default, Default User, All Users).
+func detectWindowsUser() string {
+        usersDir := filepath.Join("C:", "Users")
+        entries, err := os.ReadDir(usersDir)
+        if err != nil {
+                logger.Warn("Could not read C:\\Users\\: %v", err)
+                return ""
+        }
+
+        skipUsers := map[string]bool{
+                "Public": true, "Default": true, "Default User": true,
+                "All Users": true, "desktop.ini": true,
+        }
+
+        for _, entry := range entries {
+                if !entry.IsDir() {
+                        continue
+                }
+                name := entry.Name()
+                if skipUsers[name] || strings.HasPrefix(name, ".") || strings.HasSuffix(name, "$") {
+                        continue
+                }
+                // Check that it looks like a real user profile (has Documents or Desktop)
+                if _, err := os.Stat(filepath.Join(usersDir, name, "Documents")); err == nil {
+                        return name
+                }
+                if _, err := os.Stat(filepath.Join(usersDir, name, "Desktop")); err == nil {
+                        return name
+                }
+        }
+        return ""
 }

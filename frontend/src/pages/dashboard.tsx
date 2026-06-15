@@ -8,6 +8,7 @@ import {
   HardDrive, Monitor, AlertTriangle, MonitorOff, FileCheck,
   TrendingUp, Clock, Wifi, WifiOff, Play,
 } from 'lucide-react';
+import { useAuth } from '@/contexts/auth';
 import {
   BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid,
   Tooltip, ResponsiveContainer, TooltipProps,
@@ -94,6 +95,7 @@ export function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [backupTriggering, setBackupTriggering] = useState(false);
   const [backupTriggered, setBackupTriggered] = useState(false);
+  const { isAdmin } = useAuth();
 
   const fetchData = useCallback(async () => {
     try {
@@ -171,15 +173,17 @@ export function DashboardPage() {
 
       <div className="flex items-center justify-between">
         <h1 className="text-3xl font-bold">Dashboard</h1>
-        <Button
-          onClick={handleBackupNow}
-          disabled={backupTriggering || backupTriggered}
-          size="lg"
-          className="gap-2"
-        >
-          <Play className="h-4 w-4" />
-          {backupTriggering ? 'Triggering...' : backupTriggered ? 'Backup Triggered!' : 'Backup Now'}
-        </Button>
+        {isAdmin && (
+          <Button
+            onClick={handleBackupNow}
+            disabled={backupTriggering || backupTriggered}
+            size="lg"
+            className="gap-2"
+          >
+            <Play className="h-4 w-4" />
+            {backupTriggering ? 'Triggering...' : backupTriggered ? 'Backup Triggered!' : 'Backup Now'}
+          </Button>
+        )}
       </div>
 
       {/* KPI Cards */}

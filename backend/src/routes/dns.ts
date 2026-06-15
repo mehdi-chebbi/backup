@@ -16,27 +16,32 @@ router.get('/records', requireAuth, async (req: Request, res: Response) => {
       updated_at: Date;
     }>('SELECT * FROM dns_records ORDER BY hostname');
 
-    // Get command status summary per record
-    const recordsWithStatus = await Promise.all(records.map(async (r) => {
-      const pending = await queryOne<{ count: string }>(
-        "SELECT COUNT(*) as count FROM dns_commands WHERE record_id = $1 AND status = 'pending'",
-        [r.id]
-      );
-      const applied = await queryOne<{ count: string }>(
-        "SELECT COUNT(*) as count FROM dns_commands WHERE record_id = $1 AND status = 'applied'",
-        [r.id]
-      );
-      const failed = await queryOne<{ count: string }>(
-        "SELECT COUNT(*) as count FROM dns_commands WHERE record_id = $1 AND status = 'failed'",
-        [r.id]
-      );
+    // Single query to get command status counts for all records
+    const statusCounts = await queryAll<{
+      record_id: number;
+      pending_count: string;
+      applied_count: string;
+      failed_count: string;
+    }>(
+      `SELECT record_id,
+              COUNT(*) FILTER (WHERE status = 'pending') as pending_count,
+              COUNT(*) FILTER (WHERE status = 'applied') as applied_count,
+              COUNT(*) FILTER (WHERE status = 'failed') as failed_count
+       FROM dns_commands
+       GROUP BY record_id`
+    );
+
+    const countMap = new Map(statusCounts.map(c => [c.record_id, c]));
+
+    const recordsWithStatus = records.map(r => {
+      const counts = countMap.get(r.id);
       return {
         ...r,
-        pending_count: parseInt(pending?.count || '0'),
-        applied_count: parseInt(applied?.count || '0'),
-        failed_count: parseInt(failed?.count || '0'),
+        pending_count: parseInt(counts?.pending_count || '0'),
+        applied_count: parseInt(counts?.applied_count || '0'),
+        failed_count: parseInt(counts?.failed_count || '0'),
       };
-    }));
+    });
 
     res.json(recordsWithStatus);
   } catch (err: unknown) {
