@@ -26,19 +26,20 @@ var DefaultDashboardURL = "http://10.1.60.200:3000"
 
 // Config is the agent's local configuration, persisted to disk.
 type Config struct {
-        UUID          string `json:"uuid"`
-        DashboardURL  string `json:"dashboard_url"`
-        NASURL        string `json:"nas_url"`
-        NASUser       string `json:"nas_user"`
-        NASPassword   string `json:"nas_password"`
-        AgentVersion  string `json:"agent_version"`
-        Approved      bool   `json:"approved"`
-        ScheduleGroup int    `json:"schedule_group,omitempty"`
-        ScheduleTime  string `json:"schedule_time,omitempty"`
-        BackupFolder  string `json:"backup_folder,omitempty"`
-        FirstBackup   bool     `json:"first_backup,omitempty"` // true until first backup completes
-        BackupFolders []string `json:"backup_folders,omitempty"` // folders to back up (from dashboard)
-        Username      string   `json:"username,omitempty"` // saved during install for service (which runs as SYSTEM)
+        UUID              string   `json:"uuid"`
+        DashboardURL      string   `json:"dashboard_url"`
+        NASURL            string   `json:"nas_url"`
+        NASUser           string   `json:"nas_user"`
+        NASPassword       string   `json:"nas_password"`
+        AgentVersion      string   `json:"agent_version"`
+        Approved          bool     `json:"approved"`
+        ScheduleGroup     int      `json:"schedule_group,omitempty"`
+        ScheduleTime      string   `json:"schedule_time,omitempty"`
+        BackupFolder      string   `json:"backup_folder,omitempty"`
+        FirstBackup       bool     `json:"first_backup,omitempty"`          // true until first backup completes
+        BackupFolders     []string `json:"backup_folders,omitempty"`        // folders to back up (from dashboard)
+        Username          string   `json:"username,omitempty"`              // saved during install for service (which runs as SYSTEM)
+        LastScheduledSlot string   `json:"last_scheduled_slot,omitempty"`   // "YYYY-MM-DD_HH:MM" — dedup: one scheduled backup per slot per day
 }
 
 // IsFirstBackup returns true if the agent hasn't completed its first backup yet.

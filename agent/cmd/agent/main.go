@@ -538,10 +538,17 @@ func (p *program) runAgent() {
                         go runBackup(cfg, dashClient, detector, state, p.statusSrv)
                 }
 
-                // ─── Scheduled backup ───────────────────────────────
+                // ─── Scheduled backup (one per slot per day) ───────────────
+                // Dedup: each (date, time) slot fires at most once. The slot key is
+                // persisted to config.json so a mid-slot agent restart won't re-fire.
                 if state.IsApproved() && hbResp.ScheduleTime != "" && !state.IsBackupRunning() && detector.IsReachable() {
-                        if isTimeForBackup(hbResp.ScheduleTime) {
-                                logger.Info("📅 Scheduled backup time reached: %s — starting backup", hbResp.ScheduleTime)
+                        slotKey := currentSlotKey(hbResp.ScheduleTime)
+                        if slotKey != "" && cfg.LastScheduledSlot != slotKey {
+                                logger.Info("📅 Scheduled backup slot %s reached — starting backup", slotKey)
+                                cfg.LastScheduledSlot = slotKey
+                                if err := cfg.Save(); err != nil {
+                                        logger.Warn("Failed to persist scheduled slot key: %v", err)
+                                }
                                 go runBackup(cfg, dashClient, detector, state, p.statusSrv)
                         }
                 }
@@ -860,14 +867,17 @@ func stringValue(s *string) string {
         return *s
 }
 
-// isTimeForBackup checks if it's time to run the scheduled backup.
-// The schedule is a time like "09:00" — we run if we're within a 5-minute window.
-func isTimeForBackup(scheduleTime string) bool {
+// currentSlotKey returns "YYYY-MM-DD_HH:MM" if we're inside a scheduled backup
+// window (within 5 minutes of a scheduled time), or "" if we're outside all windows.
+// The returned key uniquely identifies a slot on a given day, so it can be persisted
+// to prevent the same slot from firing more than once across heartbeats/restarts.
+func currentSlotKey(scheduleTime string) string {
         now := time.Now()
 
         // Support comma-separated times (e.g. "09:00,13:00" for twice-a-day backup)
         for _, t := range strings.Split(scheduleTime, ",") {
-                scheduled, err := time.Parse("15:04", strings.TrimSpace(t))
+                t = strings.TrimSpace(t)
+                scheduled, err := time.Parse("15:04", t)
                 if err != nil {
                         continue
                 }
@@ -875,14 +885,14 @@ func isTimeForBackup(scheduleTime string) bool {
                 // Create today's scheduled time
                 target := time.Date(now.Year(), now.Month(), now.Day(), scheduled.Hour(), scheduled.Minute(), 0, 0, now.Location())
 
-                // Run if we're within 5 minutes of the scheduled time
+                // Fire if we're within 5 minutes of the scheduled time
                 diff := now.Sub(target)
                 if diff >= 0 && diff < 5*time.Minute {
-                        return true
+                        return now.Format("2006-01-02") + "_" + t
                 }
         }
 
-        return false
+        return ""
 }
 
 func formatBytes(b int64) string {
