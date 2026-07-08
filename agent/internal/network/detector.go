@@ -1,7 +1,8 @@
 package network
 
 import (
-	"net/http"
+	"fmt"
+	"net"
 	"sync"
 	"time"
 
@@ -10,16 +11,18 @@ import (
 
 // Detector checks if the NAS is reachable on the office network.
 type Detector struct {
-	nasURL    string
+	nasHost   string
+	nasPort   int
 	reachable bool
 	mu        sync.RWMutex
 	stopCh    chan struct{}
 }
 
 // NewDetector creates a new network detector.
-func NewDetector(nasURL string) *Detector {
+func NewDetector(nasHost string, nasPort int) *Detector {
 	return &Detector{
-		nasURL:    nasURL,
+		nasHost:   nasHost,
+		nasPort:   nasPort,
 		reachable: false,
 		stopCh:    make(chan struct{}),
 	}
@@ -34,7 +37,7 @@ func (d *Detector) IsReachable() bool {
 
 // CheckOnce performs a single reachability check.
 func (d *Detector) CheckOnce() bool {
-	reachable := checkNASReachable(d.nasURL)
+	reachable := checkNASReachable(d.nasHost, d.nasPort)
 	d.mu.Lock()
 	wasReachable := d.reachable
 	d.reachable = reachable
@@ -73,23 +76,15 @@ func (d *Detector) Stop() {
 	close(d.stopCh)
 }
 
-// checkNASReachable tries to reach the NAS HTTP endpoint.
-// If we get ANY response (even an error page), we're on the office network.
-// Only a connection timeout/unreachable means we're off network.
-func checkNASReachable(nasURL string) bool {
-	client := &http.Client{
-		Timeout: 5 * time.Second,
-	}
-
-	// Hit a lightweight QNAP endpoint — just checking connectivity
-	url := nasURL + "/cgi-bin/filemanager/utilRequest.cgi?func=check_sid&sid=test"
-
-	resp, err := client.Get(url)
+// checkNASReachable tries to TCP-dial the SSH port on the NAS.
+// If we can establish a TCP connection (even if SSH auth would fail),
+// the NAS is on the network. Only a connection timeout means we're off network.
+func checkNASReachable(nasHost string, nasPort int) bool {
+	addr := fmt.Sprintf("%s:%d", nasHost, nasPort)
+	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
 	if err != nil {
 		return false // Connection failed — not on office network
 	}
-	defer resp.Body.Close()
-
-	// Any response (even 401, 403, 500) means we can reach the NAS
-	return true
+	conn.Close()
+	return true // Any TCP connection = NAS is reachable
 }

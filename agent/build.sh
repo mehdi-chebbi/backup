@@ -15,9 +15,13 @@ VERSION=${1:-"1.0.0"}
 AGENT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BUILD_DIR="$AGENT_DIR/build"
 
-# Dashboard URL and NAS URL are injected via ldflags
+# Dashboard URL and NAS settings are injected via ldflags
 DASHBOARD_URL=${DASHBOARD_URL:-"http://10.1.60.200:3001"}
-NAS_URL=${NAS_URL:-"http://10.1.60.200:8080"}
+NAS_HOST=${NAS_HOST:-"10.1.60.200"}
+NAS_PORT=${NAS_PORT:-22}
+NAS_USER=${NAS_USER:-"backup-service"}
+SSH_KEY_PATH=${SSH_KEY_PATH:-""}
+NAS_HOST_KEY=${NAS_HOST_KEY:-""}
 
 echo "Building NAS Backup Agent v$VERSION..."
 
@@ -40,8 +44,16 @@ rsrc -manifest backup-agent.manifest -o rsrc.syso
 
 # Build Windows binary with embedded manifest
 # -H windowsgui: no console window (service + tray don't need it)
+LDFLAGS="-H windowsgui -s -w \
+    -X backup-agent/internal/config.AgentVersion=$VERSION \
+    -X backup-agent/internal/config.DefaultDashboardURL=$DASHBOARD_URL \
+    -X backup-agent/internal/config.NASHost=$NAS_HOST \
+    -X backup-agent/internal/config.NASPort=$NAS_PORT \
+    -X backup-agent/internal/config.NASUser=$NAS_USER \
+    -X backup-agent/internal/config.SSHKeyPath='$SSH_KEY_PATH' \
+    -X backup-agent/internal/config.NASHostKey='$NAS_HOST_KEY'"
 GOOS=windows GOARCH=amd64 go build \
-    -ldflags="-H windowsgui -s -w -X backup-agent/internal/config.AgentVersion=$VERSION -X backup-agent/internal/config.DefaultDashboardURL=$DASHBOARD_URL -X backup-agent/internal/config.NASURL=$NAS_URL" \
+    -ldflags="$LDFLAGS" \
     -o "$BUILD_DIR/backup-agent.exe" \
     ./cmd/agent
 

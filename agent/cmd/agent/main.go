@@ -238,8 +238,8 @@ func (p *program) runAgent() {
                 cfg.DashboardURL = config.DefaultDashboardURL
                 cfg.Save()
         }
-        if cfg.NASURL == "" {
-                cfg.NASURL = config.NASURL
+        if cfg.NASHost == "" {
+                cfg.NASHost = config.NASHost
                 cfg.Save()
         }
 
@@ -257,7 +257,7 @@ func (p *program) runAgent() {
         // Use that for backup path resolution instead of the SYSTEM account name.
         logger.Info("UUID: %s", cfg.UUID)
         logger.Info("Dashboard: %s", cfg.DashboardURL)
-        logger.Info("NAS: %s", cfg.NASURL)
+        logger.Info("NAS: %s:%d", cfg.NASHost, cfg.NASPort)
 
         // Gather system info
         sys := sysinfo.Collect(config.AgentVersion)
@@ -290,7 +290,7 @@ func (p *program) runAgent() {
         p.dashClient = dashClient
 
         // Start network detector
-        detector := network.NewDetector(cfg.NASURL)
+        detector := network.NewDetector(cfg.NASHost, cfg.NASPort)
         detector.Start()
         defer detector.Stop()
         p.detector = detector
@@ -754,7 +754,7 @@ func runBackup(cfg *config.Config, dashClient *dashboard.Client, detector *netwo
         }
 
         // Create NAS client
-        nasClient := nas.NewClient(cfg.NASURL, cfg.NASUser, cfg.NASPassword)
+        nasClient := nas.NewClient(cfg.NASHost, cfg.NASPort, cfg.NASUser, cfg.SSHKeyPath, config.NASHostKey)
 
         // Determine folders to back up
         folders := cfg.BackupFolders

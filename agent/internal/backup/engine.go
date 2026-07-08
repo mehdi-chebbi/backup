@@ -124,16 +124,16 @@ func (e *Engine) Run(forced bool) *BackupResult {
                 return result
         }
 
-        // 4. Login to NAS
-        if err := e.nasClient.Login(); err != nil {
-                e.log(result, "FATAL: NAS login failed: %v", err)
+        // 4. Connect to NAS via SFTP
+        if err := e.nasClient.Connect(); err != nil {
+                e.log(result, "FATAL: SFTP connect failed: %v", err)
                 result.Status = "failed"
-                result.FatalError = fmt.Sprintf("NAS login failed: %v", err)
+                result.FatalError = fmt.Sprintf("SFTP connect failed: %v", err)
                 result.FinishedAt = time.Now()
                 e.reportToDashboard(result)
                 return result
         }
-        defer e.nasClient.Logout()
+        defer e.nasClient.Close()
 
         // 5. Upload files
         for i, file := range toUpload {
@@ -242,12 +242,13 @@ func (e *Engine) archiveToHistory(nasDir, filename string, result *BackupResult)
         nameWithoutExt := strings.TrimSuffix(filename, ext)
         archivedName := fmt.Sprintf("%s_%s%s", nameWithoutExt, dateSuffix, ext)
 
-        // Move the file
-        if err := e.nasClient.MoveFile(nasDir, filename, historyDir); err != nil {
-                // If the archived file already exists, try with time suffix too
+        // Move the file to .history/ using the date-suffixed filename
+        if err := e.nasClient.MoveFile(nasDir, filename, historyDir, archivedName); err != nil {
+                // Date-suffixed name already exists (same file edited twice in one day)
+                // Fall back to a time-suffixed name
                 timeSuffix := now.Format("20060102_150405")
                 archivedName = fmt.Sprintf("%s_%s%s", nameWithoutExt, timeSuffix, ext)
-                if err2 := e.nasClient.MoveFile(nasDir, filename, historyDir); err2 != nil {
+                if err2 := e.nasClient.MoveFile(nasDir, filename, historyDir, archivedName); err2 != nil {
                         return fmt.Errorf("move to .history/: %w (retry: %w)", err, err2)
                 }
         }

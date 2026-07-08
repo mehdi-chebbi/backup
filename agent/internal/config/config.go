@@ -12,12 +12,14 @@ import (
 // Overridden at build time via: -ldflags "-X config.AgentVersion=X.Y.Z"
 var AgentVersion = "1.0.0"
 
-// NAS credentials (single shared account for all agents).
-// NASURL is overridden at build time via: -ldflags "-X config.NASURL=http://..."
+// NAS connection settings (single shared service account for all agents).
+// All overridden at build time via ldflags.
 var (
-        NASUser     = "mehdi"
-        NASPassword = "azeqsdwxc123"
-        NASURL      = "http://10.1.60.200:8080"
+        NASHost    = "10.1.60.200"
+        NASPort    = 22
+        NASUser    = "backup-service"
+        SSHKeyPath = "" // path to SSH private key file on disk, e.g. "/etc/backup-agent/ssh-key"
+        NASHostKey = "" // raw SSH public key string for host pinning, e.g. "ssh-ed25519 AAAA..."
 )
 
 // DefaultDashboardURL is the default dashboard API endpoint.
@@ -28,9 +30,10 @@ var DefaultDashboardURL = "http://10.1.60.200:3000"
 type Config struct {
         UUID              string   `json:"uuid"`
         DashboardURL      string   `json:"dashboard_url"`
-        NASURL            string   `json:"nas_url"`
+        NASHost           string   `json:"nas_host"`
+        NASPort           int      `json:"nas_port"`
         NASUser           string   `json:"nas_user"`
-        NASPassword       string   `json:"nas_password"`
+        SSHKeyPath        string   `json:"ssh_key_path,omitempty"`
         AgentVersion      string   `json:"agent_version"`
         Approved          bool     `json:"approved"`
         ScheduleGroup     int      `json:"schedule_group,omitempty"`
@@ -130,9 +133,10 @@ func (c *Config) Save() error {
 func DefaultConfig() (*Config, error) {
         return &Config{
                 DashboardURL: DefaultDashboardURL,
-                NASURL:       NASURL,
+                NASHost:      NASHost,
+                NASPort:      NASPort,
                 NASUser:      NASUser,
-                NASPassword:  NASPassword,
+                SSHKeyPath:   SSHKeyPath,
                 AgentVersion: AgentVersion,
                 Approved:     false,
         }, nil
@@ -147,14 +151,17 @@ func EnsureConfig() (*Config, error) {
 
         if cfg != nil {
                 // Fill in any missing fields
-                if cfg.NASURL == "" {
-                        cfg.NASURL = NASURL
+                if cfg.NASHost == "" {
+                        cfg.NASHost = NASHost
+                }
+                if cfg.NASPort == 0 {
+                        cfg.NASPort = NASPort
                 }
                 if cfg.NASUser == "" {
                         cfg.NASUser = NASUser
                 }
-                if cfg.NASPassword == "" {
-                        cfg.NASPassword = NASPassword
+                if cfg.SSHKeyPath == "" {
+                        cfg.SSHKeyPath = SSHKeyPath
                 }
                 if cfg.DashboardURL == "" {
                         cfg.DashboardURL = DefaultDashboardURL
