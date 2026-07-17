@@ -12,14 +12,13 @@ import (
 // Overridden at build time via: -ldflags "-X config.AgentVersion=X.Y.Z"
 var AgentVersion = "1.0.0"
 
-// NAS connection settings (single shared service account for all agents).
-// All overridden at build time via ldflags.
+// NAS connection settings.
 var (
-        NASHost    = "10.1.60.200"
-        NASPort    = 22
-        NASUser       = "backup-service"
-        SSHPrivateKey = "" // base64-encoded SSH private key PEM, embedded via ldflags at build time
-        NASHostKey    = "" // raw SSH public key string for host pinning, e.g. "ssh-ed25519 AAAA..."
+        NASHost     = "10.1.60.200"
+        NASPort     = 22
+        NASUser     = "mehdi"
+        NASPassword = "azeqsdwxc123"
+        NASHostKey  = "" // raw SSH public key string for host pinning, e.g. "ssh-ed25519 AAAA..."
 )
 
 // DefaultDashboardURL is the default dashboard API endpoint.
@@ -33,7 +32,7 @@ type Config struct {
         NASHost           string   `json:"nas_host"`
         NASPort           int      `json:"nas_port"`
         NASUser           string   `json:"nas_user"`
-        SSHPrivateKey     string   `json:"-"` // never written to config.json (embedded in binary)
+        NASPassword       string   `json:"-"`
         AgentVersion      string   `json:"agent_version"`
         Approved          bool     `json:"approved"`
         ScheduleGroup     int      `json:"schedule_group,omitempty"`
@@ -52,7 +51,7 @@ func (c *Config) IsFirstBackup() bool {
 
 // Paths returns OS-specific paths for config, state, and log files.
 type Paths struct {
-        ConfigDir string
+        ConfigDir  string
         ConfigFile string
         StateFile  string
         LogFile    string
@@ -136,7 +135,7 @@ func DefaultConfig() (*Config, error) {
                 NASHost:      NASHost,
                 NASPort:      NASPort,
                 NASUser:      NASUser,
-                SSHPrivateKey: SSHPrivateKey,
+                NASPassword:  NASPassword,
                 AgentVersion: AgentVersion,
                 Approved:     false,
         }, nil
@@ -160,8 +159,8 @@ func EnsureConfig() (*Config, error) {
                 if cfg.NASUser == "" {
                         cfg.NASUser = NASUser
                 }
-                if cfg.SSHPrivateKey == "" {
-                        cfg.SSHPrivateKey = SSHPrivateKey
+                if cfg.NASPassword == "" {
+                        cfg.NASPassword = NASPassword
                 }
                 if cfg.DashboardURL == "" {
                         cfg.DashboardURL = DefaultDashboardURL

@@ -754,7 +754,7 @@ func runBackup(cfg *config.Config, dashClient *dashboard.Client, detector *netwo
         }
 
         // Create NAS client
-        nasClient := nas.NewClient(cfg.NASHost, cfg.NASPort, cfg.NASUser, cfg.SSHPrivateKey, config.NASHostKey)
+        nasClient := nas.NewClient(cfg.NASHost, cfg.NASPort, cfg.NASUser, cfg.NASPassword, config.NASHostKey)
 
         // Determine folders to back up
         folders := cfg.BackupFolders
