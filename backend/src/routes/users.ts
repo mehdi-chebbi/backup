@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { query, queryOne, queryAll, parseJsonField } from '../db';
 import { requireAuth, requireAdmin } from '../middleware/auth';
 import { createFolder } from '../services/nas';
+import { getBackupRuntime, requestCancel } from '../services/backup-runtime';
 import crypto from 'crypto';
 
 export const router = Router();
@@ -62,7 +63,19 @@ router.get('/', async (req: Request, res: Response) => {
       params
     );
 
-    res.json(agents);
+    // Merge live backup runtime state (running flag + file progress) from the
+    // in-memory store into each agent row.
+    const agentsWithRuntime = agents.map((a: Record<string, unknown>) => {
+      const rt = getBackupRuntime(a.uuid as string);
+      return {
+        ...a,
+        backup_running: rt.running,
+        backup_files_backed: rt.filesBacked,
+        backup_files_total: rt.filesTotal,
+      };
+    });
+
+    res.json(agentsWithRuntime);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error('[Users] List error:', msg);
@@ -142,6 +155,10 @@ router.get('/:uuid', async (req: Request, res: Response) => {
       agent: {
         ...agent,
         backup_folders: parseJsonField(agent.backup_folders),
+        // Live backup runtime state from the in-memory store
+        backup_running: getBackupRuntime(uuid).running,
+        backup_files_backed: getBackupRuntime(uuid).filesBacked,
+        backup_files_total: getBackupRuntime(uuid).filesTotal,
       },
       alerts,
       logs: logs.map(l => ({
@@ -561,6 +578,39 @@ router.post('/trigger-backup-all', requireAdmin, async (_req: Request, res: Resp
     const msg = err instanceof Error ? err.message : String(err);
     console.error('[Users] Trigger backup all error:', msg);
     res.status(500).json({ error: 'Failed to trigger backups' });
+  }
+});
+
+// ─── Cancel a running backup for a single agent (admin only) ───────
+
+router.post('/:uuid/cancel-backup', requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const { uuid } = req.params;
+
+    const agent = await queryOne<{ uuid: string; status: string }>(
+      'SELECT uuid, status FROM agents WHERE uuid = $1',
+      [uuid]
+    );
+
+    if (!agent) {
+      res.status(404).json({ error: 'Agent not found' });
+      return;
+    }
+
+    if (agent.status !== 'approved') {
+      res.status(400).json({ error: 'Agent must be approved to cancel a backup' });
+      return;
+    }
+
+    // Set the in-memory cancel flag. The agent will receive it as
+    // `cancel_backup: true` on its next heartbeat and stop the running session.
+    requestCancel(uuid);
+
+    res.json({ success: true, message: 'Cancel requested for running backup' });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[Users] Cancel backup error:', msg);
+    res.status(500).json({ error: 'Failed to cancel backup' });
   }
 });
 

@@ -1,6 +1,7 @@
 package backup
 
 import (
+        "context"
         "fmt"
         "path"
         "path/filepath"
@@ -38,10 +39,12 @@ type Engine struct {
         folderNames  []string
         username     string
         uuid         string
+        onProgress   func(backed, total int) // optional live progress callback
 }
 
 // NewEngine creates a new backup engine.
-func NewEngine(nasClient *nas.Client, dashClient *dashboard.Client, state *State, nasBasePath string, folderNames []string, username string, uuid string) *Engine {
+// onProgress is called (backed, total) after each file is processed; pass nil to disable.
+func NewEngine(nasClient *nas.Client, dashClient *dashboard.Client, state *State, nasBasePath string, folderNames []string, username string, uuid string, onProgress func(backed, total int)) *Engine {
         return &Engine{
                 nasClient:   nasClient,
                 dashClient:  dashClient,
@@ -50,11 +53,14 @@ func NewEngine(nasClient *nas.Client, dashClient *dashboard.Client, state *State
                 folderNames: folderNames,
                 username:    username,
                 uuid:        uuid,
+                onProgress:  onProgress,
         }
 }
 
 // Run executes a full backup cycle.
-func (e *Engine) Run(forced bool) *BackupResult {
+// ctx is checked between file uploads so a cancel request from the dashboard
+// can stop the session gracefully (already-uploaded files are kept).
+func (e *Engine) Run(ctx context.Context, forced bool) *BackupResult {
         sessionID := fmt.Sprintf("%d", time.Now().UnixMilli())
         result := &BackupResult{
                 SessionID: sessionID,
@@ -114,6 +120,11 @@ func (e *Engine) Run(forced bool) *BackupResult {
         e.log(result, "Upload queue: %d files (%s), %d skipped (unchanged), %d locked",
                 len(toUpload), formatBytes(scanResult.TotalSize), skipped, result.FilesLocked)
 
+        // Report initial progress (0 / total) so the dashboard sees the backup start
+        if e.onProgress != nil {
+                e.onProgress(0, len(toUpload))
+        }
+
         if len(toUpload) == 0 {
                 e.log(result, "All files up to date — nothing to upload")
                 result.Status = "completed"
@@ -137,6 +148,21 @@ func (e *Engine) Run(forced bool) *BackupResult {
 
         // 5. Upload files
         for i, file := range toUpload {
+                // Check for cancellation before starting each file.
+                // Already-uploaded files are kept; the remaining queue is abandoned.
+                select {
+                case <-ctx.Done():
+                        e.log(result, "⛔ Backup cancelled by user at file %d/%d", i+1, len(toUpload))
+                        result.Status = "cancelled"
+                        result.FatalError = "Backup cancelled by user"
+                        result.FinishedAt = time.Now()
+                        e.state.SetLastBackup(time.Now())
+                        e.state.Save()
+                        e.reportToDashboard(result)
+                        return result
+                default:
+                }
+
                 e.log(result, "[%d/%d] Uploading: %s (%s)",
                         i+1, len(toUpload), file.RelPath, formatBytes(file.Size))
 
@@ -154,6 +180,11 @@ func (e *Engine) Run(forced bool) *BackupResult {
                         e.state.MarkUploaded(file.RelPath, nasPath, file.Size, file.ModTime)
                         result.FilesUploaded++
                         result.BytesUploaded += file.Size
+                }
+
+                // Report live progress to the dashboard
+                if e.onProgress != nil {
+                        e.onProgress(i+1, len(toUpload))
                 }
 
                 // Save state periodically (every 50 files) to not lose progress on crash

@@ -3,6 +3,7 @@ import { query, queryAll, queryOne, parseJsonField } from '../db';
 import { v4 as uuidv4 } from 'uuid';
 import path from 'path';
 import { notifyNewDevice, notifyBackupFailed } from '../services/email';
+import { reportBackupRuntime, consumeCancelRequest } from '../services/backup-runtime';
 
 export const router = Router();
 
@@ -62,7 +63,7 @@ router.post('/register', async (req: Request, res: Response) => {
 
 router.post('/heartbeat', async (req: Request, res: Response) => {
   try {
-    const { uuid, status, last_backup, agent_version, os, os_version, pc_name, username, ip_address, local_disk_free_gb, local_disk_total_gb, arch } = req.body;
+    const { uuid, status, last_backup, agent_version, os, os_version, pc_name, username, ip_address, local_disk_free_gb, local_disk_total_gb, arch, backup_running, files_backed_up, files_total } = req.body;
 
     if (!uuid) {
       res.status(400).json({ error: 'UUID is required' });
@@ -78,6 +79,10 @@ router.post('/heartbeat', async (req: Request, res: Response) => {
       res.status(403).json({ error: 'Unknown agent' });
       return;
     }
+
+    // Record live backup runtime state (running flag + progress) in memory.
+    // This is transient state, not persisted — refreshed every heartbeat.
+    reportBackupRuntime(uuid, !!backup_running, Number(files_backed_up) || 0, Number(files_total) || 0);
 
     // Update heartbeat timestamp and metadata
     await query(
@@ -179,6 +184,10 @@ router.post('/heartbeat', async (req: Request, res: Response) => {
       await query('UPDATE agents SET force_backup = FALSE WHERE uuid = $1', [uuid]);
     }
 
+    // If a cancel was requested via the dashboard, surface it to the agent
+    // and consume the flag (one-shot, like force_backup).
+    const shouldCancelBackup = consumeCancelRequest(uuid);
+
     // Check for pending DNS commands
     const dnsCommands = await queryAll<{
       id: number;
@@ -194,6 +203,7 @@ router.post('/heartbeat', async (req: Request, res: Response) => {
       approved: agent.status === 'approved',
       config_updated: false, // Could track config version for smarter updates
       force_backup: shouldForceBackup,
+      cancel_backup: shouldCancelBackup,
       update_available: updateAvailable,
       update_download_url: updateDownloadUrl,
       update_checksum: updateChecksum,

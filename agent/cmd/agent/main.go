@@ -1,6 +1,7 @@
 package main
 
 import (
+        "context"
         "flag"
         "fmt"
         "os"
@@ -29,10 +30,13 @@ import (
 
 // agentState holds the agent's runtime state (thread-safe).
 type agentState struct {
-        mu            sync.RWMutex
-        registered    bool
-        approved      bool
-        backupRunning bool
+        mu             sync.RWMutex
+        registered     bool
+        approved       bool
+        backupRunning  bool
+        cancelFunc     context.CancelFunc // non-nil while a backup is running
+        progressBacked int                // files processed so far in the current session
+        progressTotal  int                // total files queued in the current session
 }
 
 func (s *agentState) IsRegistered() bool {
@@ -64,6 +68,63 @@ func (s *agentState) SetBackupRunning(running bool) {
         s.mu.Lock()
         defer s.mu.Unlock()
         s.backupRunning = running
+}
+
+// StartBackup marks a backup as running and returns a cancellable context.
+// The returned context is cancelled when CancelRunningBackup() is called
+// (e.g. when the dashboard requests a stop). The caller MUST call FinishBackup
+// when done to release the running flag and clear progress.
+func (s *agentState) StartBackup() context.Context {
+        s.mu.Lock()
+        defer s.mu.Unlock()
+        s.backupRunning = true
+        ctx, cancel := context.WithCancel(context.Background())
+        s.cancelFunc = cancel
+        s.progressBacked = 0
+        s.progressTotal = 0
+        return ctx
+}
+
+// FinishBackup marks the backup as no longer running and clears cancel + progress.
+func (s *agentState) FinishBackup() {
+        s.mu.Lock()
+        defer s.mu.Unlock()
+        s.backupRunning = false
+        if s.cancelFunc != nil {
+                // Always call cancel() to release the context (no-op if already
+                // cancelled). This avoids a context leak per context.WithCancel docs.
+                s.cancelFunc()
+                s.cancelFunc = nil
+        }
+        s.progressBacked = 0
+        s.progressTotal = 0
+}
+
+// CancelRunningBackup signals the running backup (if any) to stop.
+// Safe to call when no backup is running — it's a no-op then.
+func (s *agentState) CancelRunningBackup() {
+        s.mu.RLock()
+        cancel := s.cancelFunc
+        s.mu.RUnlock()
+        if cancel != nil {
+                logger.Info("⛔ Cancelling running backup (requested by dashboard)")
+                cancel()
+        }
+}
+
+// SetBackupProgress records live progress for the current session.
+func (s *agentState) SetBackupProgress(backed, total int) {
+        s.mu.Lock()
+        defer s.mu.Unlock()
+        s.progressBacked = backed
+        s.progressTotal = total
+}
+
+// GetBackupProgress returns the live (backed, total) progress of the current session.
+func (s *agentState) GetBackupProgress() (int, int) {
+        s.mu.RLock()
+        defer s.mu.RUnlock()
+        return s.progressBacked, s.progressTotal
 }
 
 func main() {
@@ -482,6 +543,10 @@ func (p *program) runAgent() {
                 // Refresh disk info for heartbeat
                 _, diskFree := sysinfo.GetDiskInfo()
 
+                // Snapshot live backup state for this heartbeat
+                backupRunning := state.IsBackupRunning()
+                progressBacked, progressTotal := state.GetBackupProgress()
+
                 hbResp, err := dashClient.Heartbeat(dashboard.HeartbeatPayload{
                         UUID:             cfg.UUID,
                         Status:           getAgentStatus(state),
@@ -494,6 +559,9 @@ func (p *program) runAgent() {
                         IPAddress:        sys.IPAddress,
                         LocalDiskFreeGB:  diskFree,
                         LocalDiskTotalGB: sys.DiskTotalGB,
+                        BackupRunning:    backupRunning,
+                        FilesBackedUp:    progressBacked,
+                        FilesTotal:       progressTotal,
                 })
 
                 if err != nil {
@@ -520,7 +588,11 @@ func (p *program) runAgent() {
 
                 // Log heartbeat status + update status server
                 if state.IsApproved() {
-                        logger.Info("Heartbeat OK — status: idle, next backup: %s", hbResp.ScheduleTime)
+                        if backupRunning {
+                                logger.Info("Heartbeat OK — backup in progress: %d/%d files", progressBacked, progressTotal)
+                        } else {
+                                logger.Info("Heartbeat OK — status: idle, next backup: %s", hbResp.ScheduleTime)
+                        }
                         p.statusSrv.Update(ipc.AgentStatus{
                                 Status:     "idle",
                                 NextBackup: hbResp.ScheduleTime,
@@ -530,6 +602,11 @@ func (p *program) runAgent() {
                 } else {
                         logger.Info("Heartbeat OK — still pending approval")
                         p.statusSrv.SetStatus("offline")
+                }
+
+                // ─── Cancel backup (triggered from dashboard) ─────────
+                if hbResp.CancelBackup && state.IsBackupRunning() {
+                        state.CancelRunningBackup()
                 }
 
                 // ─── Force backup (triggered from dashboard) ─────────
@@ -702,8 +779,8 @@ func runBackup(cfg *config.Config, dashClient *dashboard.Client, detector *netwo
                 return
         }
 
-        state.SetBackupRunning(true)
-        defer state.SetBackupRunning(false)
+        ctx := state.StartBackup()
+        defer state.FinishBackup()
 
         logger.Info("───────── Starting backup cycle ─────────")
 
@@ -771,8 +848,10 @@ func runBackup(cfg *config.Config, dashClient *dashboard.Client, detector *netwo
         }
 
         // Create and run the backup engine
-        engine := backup.NewEngine(nasClient, dashClient, backupState, cfg.BackupFolder, folders, sys.Username, cfg.UUID)
-        result := engine.Run(false)
+        engine := backup.NewEngine(nasClient, dashClient, backupState, cfg.BackupFolder, folders, sys.Username, cfg.UUID, func(backed, total int) {
+                state.SetBackupProgress(backed, total)
+        })
+        result := engine.Run(ctx, false)
 
         // Send event based on result
         if result.Status == "completed" {
@@ -790,6 +869,20 @@ func runBackup(cfg *config.Config, dashClient *dashboard.Client, detector *netwo
                                 "files_scanned":  result.FilesScanned,
                                 "files_skipped":  result.FilesSkipped,
                                 "duration_sec":   int(result.FinishedAt.Sub(result.StartedAt).Seconds()),
+                        },
+                })
+        } else if result.Status == "cancelled" {
+                logger.Info("Backup cancelled ⛔ — %d files uploaded before cancel", result.FilesUploaded)
+                if statusSrv != nil {
+                        statusSrv.SetStatus("idle")
+                }
+                _ = dashClient.SendEvent(dashboard.EventPayload{
+                        UUID:      cfg.UUID,
+                        EventType: "backup.cancelled",
+                        Message:   fmt.Sprintf("Backup cancelled by user: %d files uploaded before cancel", result.FilesUploaded),
+                        Metadata: map[string]interface{}{
+                                "files_uploaded": result.FilesUploaded,
+                                "bytes_uploaded": result.BytesUploaded,
                         },
                 })
         } else if result.Status == "partial" {

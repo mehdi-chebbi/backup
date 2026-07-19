@@ -14,7 +14,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import {
   Search, UserCheck, UserX, Users, ArrowLeft, Monitor,
   HardDrive, Cpu, Clock, AlertTriangle, ChevronDown, ChevronRight,
-  FileText, Shield, Pencil, X, Check, Plus, Trash2, Play,
+  FileText, Shield, Pencil, X, Check, Plus, Trash2, Play, Square,
   Activity, Power, RefreshCw, Globe, Zap,
 } from 'lucide-react';
 import {
@@ -297,6 +297,7 @@ export function UserDetailPage() {
   const [newFolderInput, setNewFolderInput] = useState('');
   const [triggerBackupLoading, setTriggerBackupLoading] = useState(false);
   const [triggerBackupDone, setTriggerBackupDone] = useState(false);
+  const [stopBackupLoading, setStopBackupLoading] = useState(false);
 
   const fetchDetail = useCallback(async () => {
     if (!uuid) return;
@@ -319,6 +320,17 @@ export function UserDetailPage() {
       }
     }).catch(() => {});
   }, [fetchDetail]);
+
+  // Poll for live progress while a backup is running on this agent.
+  // The agent reports progress every heartbeat (~10s); polling every 4s keeps
+  // the progress bar fresh without hammering the backend.
+  useEffect(() => {
+    if (!detail?.agent.backup_running) return;
+    const interval = setInterval(() => {
+      fetchDetail();
+    }, 4000);
+    return () => clearInterval(interval);
+  }, [detail?.agent.backup_running, fetchDetail]);
 
   const startEditing = () => {
     if (!detail) return;
@@ -386,6 +398,21 @@ export function UserDetailPage() {
     }
   };
 
+  const handleStopBackup = async () => {
+    if (!uuid) return;
+    try {
+      setStopBackupLoading(true);
+      await usersApi.cancelBackup(uuid);
+      // Refresh shortly after so we pick up the stopped state once the agent
+      // reports backup_running=false on its next heartbeat.
+      setTimeout(() => fetchDetail(), 3000);
+    } catch (err) {
+      console.error('Stop backup error:', err);
+    } finally {
+      setStopBackupLoading(false);
+    }
+  };
+
   if (loading) return <div className="text-muted-foreground">Loading...</div>;
   if (!detail) return <div className="text-muted-foreground">Agent not found</div>;
 
@@ -427,10 +454,32 @@ export function UserDetailPage() {
                   <Pencil className="mr-1 h-3 w-3" />
                   Edit
                 </Button>
-                <Button size="sm" variant="outline" onClick={handleTriggerBackup} disabled={triggerBackupLoading}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handleTriggerBackup}
+                  disabled={triggerBackupLoading || agent.backup_running}
+                >
                   <Play className="mr-1 h-3 w-3" />
-                  {triggerBackupLoading ? 'Triggering...' : triggerBackupDone ? 'Triggered!' : 'Backup Now'}
+                  {agent.backup_running
+                    ? 'Backing up…'
+                    : triggerBackupLoading
+                      ? 'Triggering…'
+                      : triggerBackupDone
+                        ? 'Triggered!'
+                        : 'Backup Now'}
                 </Button>
+                {agent.backup_running && (
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    onClick={handleStopBackup}
+                    disabled={stopBackupLoading}
+                  >
+                    <Square className="mr-1 h-3 w-3" />
+                    {stopBackupLoading ? 'Stopping…' : 'Stop'}
+                  </Button>
+                )}
               </div>
             )}
             {isAdmin && editing && (
@@ -446,6 +495,29 @@ export function UserDetailPage() {
               </div>
             )}
           </div>
+
+          {/* Live backup progress — shown only while a backup is running */}
+          {agent.backup_running && (
+            <div className="mt-4 rounded-md border border-primary/30 bg-primary/5 p-3">
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-sm font-medium text-primary flex items-center gap-1.5">
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  Backup in progress
+                </span>
+                <span className="text-sm text-muted-foreground tabular-nums">
+                  {agent.backup_files_backed ?? 0} / {agent.backup_files_total ?? 0} files
+                  {agent.backup_files_total
+                    ? ` · ${Math.round(((agent.backup_files_backed ?? 0) / agent.backup_files_total) * 100)}%`
+                    : ''}
+                </span>
+              </div>
+              <Progress
+                value={agent.backup_files_backed ?? 0}
+                max={agent.backup_files_total || 1}
+                indicatorClassName="bg-primary"
+              />
+            </div>
+          )}
         </CardContent>
       </Card>
 

@@ -150,6 +150,10 @@ export interface Agent {
   approved_at: string | null;
   created_at: string;
   updated_at: string;
+  // Live backup runtime state (in-memory on backend, reported via heartbeat)
+  backup_running?: boolean;
+  backup_files_backed?: number;
+  backup_files_total?: number;
 }
 
 export interface AgentDetail {
@@ -248,6 +252,11 @@ export const usersApi = {
 
   triggerBackup: (uuid: string) =>
     request<{ success: boolean; message: string }>(`/users/${uuid}/trigger-backup`, {
+      method: 'POST',
+    }),
+
+  cancelBackup: (uuid: string) =>
+    request<{ success: boolean; message: string }>(`/users/${uuid}/cancel-backup`, {
       method: 'POST',
     }),
 

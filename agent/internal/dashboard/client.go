@@ -41,6 +41,7 @@ type HeartbeatResponse struct {
         Approved          bool     `json:"approved"`
         ConfigUpdated     bool     `json:"config_updated"`
         ForceBackup       bool     `json:"force_backup"`
+        CancelBackup      bool     `json:"cancel_backup"`
         UpdateAvailable   bool     `json:"update_available"`
         UpdateDownloadURL *string  `json:"update_download_url"`
         UpdateChecksum    *string  `json:"update_checksum"`
@@ -130,6 +131,11 @@ type HeartbeatPayload struct {
         IPAddress        string `json:"ip_address,omitempty"`
         LocalDiskFreeGB  int    `json:"local_disk_free_gb,omitempty"`
         LocalDiskTotalGB int    `json:"local_disk_total_gb,omitempty"`
+
+        // Live backup runtime state (reported each heartbeat while a backup is running)
+        BackupRunning bool `json:"backup_running"`
+        FilesBackedUp int  `json:"files_backed_up,omitempty"`
+        FilesTotal    int  `json:"files_total,omitempty"`
 }
 
 // Heartbeat sends a heartbeat to the dashboard and receives config back.
